@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::{StreamExt as _, future::BoxFuture};
 use gateway_core::{
     account::{
@@ -823,6 +823,13 @@ impl AccountStore for FakeAccountStore {
             .lock()
             .expect("quota window usage")
             .clone())
+    }
+
+    async fn load_recent_stats(
+        &self,
+        _since: DateTime<Utc>,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::accounts::AccountRecentStatsRecord>> {
+        Ok(Vec::new())
     }
 
     async fn load_quota_forecast_history(
@@ -3220,6 +3227,7 @@ pub(super) fn account_record(kind: &str) -> AccountRecord {
     let now = Utc::now();
     AccountRecord {
         outbound_proxy_id: None,
+        outbound_proxy_name: None,
         outbound_proxy_enabled: true,
         notes: None,
         model_access: Default::default(),

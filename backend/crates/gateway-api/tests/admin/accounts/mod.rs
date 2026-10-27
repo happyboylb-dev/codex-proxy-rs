@@ -878,6 +878,45 @@ mod actions {
     }
 
     #[test]
+    fn connection_test_should_default_input_text_to_hi() {
+        let query: AccountTestQuery = serde_json::from_value(json!({
+            "accountId": "acct_1",
+            "modelId": "gpt-5"
+        }))
+        .expect("decode connection test query");
+        assert!(query.validate().is_ok());
+        assert_eq!(query.input_text.as_deref(), None);
+    }
+
+    #[test]
+    fn connection_test_should_validate_custom_input_text() {
+        let query: AccountTestQuery = serde_json::from_value(json!({
+            "accountId": "acct_1",
+            "modelId": "gpt-5",
+            "inputText": "hello"
+        }))
+        .expect("decode connection test query");
+        assert!(query.validate().is_ok());
+        assert_eq!(query.input_text.as_deref(), Some("hello"));
+
+        let empty: AccountTestQuery = serde_json::from_value(json!({
+            "accountId": "acct_1",
+            "modelId": "gpt-5",
+            "inputText": ""
+        }))
+        .expect("decode empty connection test input");
+        assert_eq!(empty.validate().unwrap_err().field(), "inputText");
+
+        let control: AccountTestQuery = serde_json::from_value(json!({
+            "accountId": "acct_1",
+            "modelId": "gpt-5",
+            "inputText": "hello\u{0}world"
+        }))
+        .expect("decode control connection test input");
+        assert_eq!(control.validate().unwrap_err().field(), "inputText");
+    }
+
+    #[test]
     fn connection_test_events_should_preserve_the_existing_frontend_contract() {
         let mut events = [
             DomainConnectionTestEvent::Started {

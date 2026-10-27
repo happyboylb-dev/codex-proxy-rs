@@ -14,6 +14,7 @@ withDefaults(defineProps<{
   currentProxyId?: string | null
   endpoint?: string | null
   accountId?: string
+  catalogAccountId?: string
   preserveProxy?: boolean
   preserveModelAccess?: boolean
   showScheduling?: boolean
@@ -33,7 +34,7 @@ const selectedGroupIds = defineModel<string[]>('selectedGroupIds', { required: t
 
 <template>
   <div class="grid gap-5">
-    <AccountModelAccessField v-model="modelAccess" :account-id="accountId" :disabled="disabled" :allow-preserve="preserveModelAccess" />
+    <AccountModelAccessField v-model="modelAccess" :account-id="catalogAccountId || accountId" :disabled="disabled" :allow-preserve="preserveModelAccess" />
     <div v-if="showScheduling" class="flex min-h-6 items-center justify-between gap-3">
       <span class="text-cp leading-none font-medium text-cp-text-secondary">{{ t('accounts.scheduling.scheduling') }}</span>
       <ZSwitch

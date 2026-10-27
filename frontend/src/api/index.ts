@@ -1,5 +1,6 @@
 // 账号管理
 export * from './modules/accounts'
+export * from './modules/codex-diagnostic'
 
 // Dashboard 聚合
 export * from './modules/dashboard'

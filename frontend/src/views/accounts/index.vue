@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { Account } from '@/api'
+import type { Account, AccountDiagnosticRecord, AccountRecentStats } from '@/api'
+import { getAccountRecentStats } from '@/api'
 
-import { useTableColumns, ZCard, ZCheckbox, ZConfirmDialog, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
+import type { HistorySlot } from '@/composables/useCodexDiagnosticStore'
 
+import { useTableColumns, ZCard, ZCheckbox, ZConfirmDialog, ZPageHeader, ZPagination, ZSwitch, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
 import { ChevronDown } from '@lucide/vue'
-import { ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account/AccountPlanBadge.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
@@ -19,12 +21,18 @@ import AccountStatusBadge from './components/account-status-badge/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
 import AccountConcurrencyModal from './components/AccountConcurrencyModal.vue'
 import AccountConnectionTestModal from './components/AccountConnectionTestModal.vue'
+import AccountDiagnosticStatusCell from './components/AccountDiagnosticStatusCell.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
 import AccountFilters from './components/AccountFilters.vue'
 import AccountIdentityCell from './components/AccountIdentityCell.vue'
 import AccountOverviewCards from './components/AccountOverviewCards.vue'
+import AccountRecentStatsCell from './components/AccountRecentStatsCell.vue'
+import AccountResetRemainingCell from './components/AccountResetRemainingCell.vue'
 import AccountTableActions from './components/AccountTableActions.vue'
 import AccountUsagePanel from './components/AccountUsagePanel.vue'
+import BatchCodexDiagnosticModal from './components/BatchCodexDiagnosticModal.vue'
+import CodexDiagnosticBanner from './components/CodexDiagnosticBanner.vue'
+import CodexDiagnosticModal from './components/CodexDiagnosticModal.vue'
 import { useAccountBatchEditor } from './composables/useAccountBatchEditor'
 import { useAccountConnectionTest } from './composables/useAccountConnectionTest'
 import { useAccountEditor } from './composables/useAccountEditor'
@@ -32,7 +40,7 @@ import { useAccountImportTasks } from './composables/useAccountImportTasks'
 import { useAccountMutations } from './composables/useAccountMutations'
 import { useAccountsQuery } from './composables/useAccountsQuery'
 import { useAccountsTable } from './composables/useAccountsTable'
-import { accountColumns } from './constants'
+import { accountColumns, currentRecentMinutes } from './constants'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -138,6 +146,8 @@ const {
   testingAccount,
   connectionTestStatus,
   connectionTestModel,
+  connectionTestContent,
+  connectionTestInputText,
   connectionTestLogs,
   connectionTestError,
   connectionTestStartedAt,
@@ -149,10 +159,18 @@ const {
   connectionTestSelectedModel,
   connectionTestModelOptions,
   connectionTestStatusView,
+  connectionTestBatchAccounts,
+  connectionTestBatchActiveAccountId,
+  connectionTestBatchResults,
+  connectionTestBatchRunning,
   openConnectionTest,
+  openBatchConnectionTest,
+  selectBatchAccount,
   handleRefreshConnectionTestModels,
   handleTestConnection,
 } = useAccountConnectionTest({ reload: refreshAccountsSilently })
+
+const selectedAccounts = computed(() => accounts.value.filter(account => selectedIds.value.has(account.id)))
 
 const {
   expandedAccountIds,
@@ -208,6 +226,59 @@ const {
   reloadAccounts: loadAccounts,
   reloadGroups: loadGroups,
 })
+
+// 单账号诊断弹窗状态
+const showSingleDiagnosticModal = ref(false)
+const singleDiagnosticAccount = shallowRef<Account | null>(null)
+const singleDiagnosticRecord = shallowRef<AccountDiagnosticRecord | null>(null)
+
+function handleOpenSingleDiagnostic(account: Account, slot?: HistorySlot) {
+  singleDiagnosticAccount.value = account
+  singleDiagnosticRecord.value = slot?.record ?? null
+  showSingleDiagnosticModal.value = true
+}
+
+// 批量诊断弹窗状态
+const showBatchDiagnosticModal = ref(false)
+const batchDiagnosticInitialTab = ref<'setup' | 'results' | 'switch_logs'>('setup')
+const batchDiagnosticTargetIds = ref<string[]>([])
+
+function openBatchDiagnosticModal(tab: 'setup' | 'results' | 'switch_logs' = 'setup', targetIds?: string[]) {
+  batchDiagnosticInitialTab.value = tab
+  batchDiagnosticTargetIds.value = targetIds ?? []
+  showBatchDiagnosticModal.value = true
+}
+
+const recentMinutes = ref(3)
+const recentStatsMap = ref<Record<string, AccountRecentStats>>({})
+const loadingRecentStats = ref(false)
+
+async function loadRecentStats() {
+  try {
+    loadingRecentStats.value = true
+    const res = await getAccountRecentStats({ minutes: recentMinutes.value })
+    recentStatsMap.value = res.stats ?? {}
+  } catch {
+    // 失败静默处理
+  } finally {
+    loadingRecentStats.value = false
+  }
+}
+
+watch(recentMinutes, (val) => {
+  if (val && val >= 1) {
+    currentRecentMinutes.value = val
+    void loadRecentStats()
+  }
+}, { immediate: true })
+
+async function handleManualRefresh() {
+  await Promise.all([
+    loadAccounts(),
+    loadGroups(),
+    loadRecentStats(),
+  ])
+}
 </script>
 
 <template>
@@ -217,10 +288,18 @@ const {
       :description="t('accounts.page.description')"
     />
 
-    <AccountOverviewCards :summary="accountSummary" />
+    <AccountOverviewCards :summary="accountSummary" :accounts="accounts" />
+
+    <CodexDiagnosticBanner
+      class="mt-4"
+      @open-schedule="openBatchDiagnosticModal('setup')"
+      @open-results="openBatchDiagnosticModal('results')"
+      @open-switch-logs="openBatchDiagnosticModal('switch_logs')"
+      @run-all="openBatchDiagnosticModal('setup', accounts.map(a => a.id))"
+    />
 
     <ZCard
-      class="mt-4 flex flex-col xl:h-[calc(100dvh-250px)] xl:min-h-125"
+      class="mt-2 flex flex-col xl:h-[calc(100dvh-320px)] xl:min-h-125"
     >
       <template #header>
         <AccountFilters
@@ -228,10 +307,14 @@ const {
           v-model:status="statusQuery"
           v-model:provider="providerQuery"
           v-model:group="groupQuery"
+          v-model:recent-minutes="recentMinutes"
           :groups="groups"
           :groups-loading="groupsLoading"
+          :loading="loading"
+          @refresh="handleManualRefresh"
           :selected-count="selectedIds.size"
           :batch-deleting="batchDeleting"
+          :batch-testing="connectionTestBatchRunning"
           :exporting-accounts="exportingAccounts"
           :export-disabled-reason="exportDisabledReason"
           :has-import-tasks="recentImportTasks.length > 0"
@@ -241,6 +324,8 @@ const {
           @export-selected="handleExportAccounts"
           @create="openCreateAccount"
           @edit-selected="openBatchEdit"
+          @test-selected="openBatchConnectionTest(selectedAccounts)"
+          @diagnostic-selected="openBatchDiagnosticModal('setup', Array.from(selectedIds))"
         >
           <template #actions>
             <ZTableColumnSettings
@@ -308,16 +393,40 @@ const {
               />
             </template>
 
+            <template #outboundProxyName="{ row }">
+              <span
+                class="block max-w-full truncate text-center"
+                :title="row.outboundProxyName || row.outboundProxyEndpoint || undefined"
+              >
+                {{ row.outboundProxyName || row.outboundProxyEndpoint || '' }}
+              </span>
+            </template>
+
             <template #status="{ row }">
-              <AccountStatusBadge
-                :status="row.status"
-                :error-reason="row.errorReason"
-                :error-message="row.errorMessage"
-                :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"
-                :rate-limit-reason="row.quota.rateLimitReason"
-                :recovery-probe-required="row.quota.recoveryProbeRequired"
-                :next-refresh-at="row.nextRefreshAt"
-                :next-refresh-at-display="row.nextRefreshAtDisplay"
+              <div class="flex items-center justify-center gap-2">
+                <ZSwitch
+                  :model-value="row.enabled"
+                  :disabled="togglingSchedulingAccountIds.has(row.id)"
+                  :aria-label="row.enabled ? t('accounts.actions.disableScheduling') : t('accounts.actions.enableScheduling')"
+                  @update:model-value="handleToggleScheduling(row)"
+                />
+                <AccountStatusBadge
+                  :status="row.status"
+                  :error-reason="row.errorReason"
+                  :error-message="row.errorMessage"
+                  :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"
+                  :rate-limit-reason="row.quota.rateLimitReason"
+                  :recovery-probe-required="row.quota.recoveryProbeRequired"
+                  :next-refresh-at="row.nextRefreshAt"
+                  :next-refresh-at-display="row.nextRefreshAtDisplay"
+                />
+              </div>
+            </template>
+
+            <template #diagnostic="{ row }">
+              <AccountDiagnosticStatusCell
+                :account="row"
+                @open-diagnostic="handleOpenSingleDiagnostic"
               />
             </template>
 
@@ -331,6 +440,14 @@ const {
               <AccountQuotaSummaryCell :account="row" @show-concurrency="openConcurrency(row)" />
             </template>
 
+            <template #resetRemaining="{ row }">
+              <AccountResetRemainingCell :account="row" />
+            </template>
+
+            <template #recentStats="{ row }">
+              <AccountRecentStatsCell :stats="recentStatsMap[row.id]" />
+            </template>
+
             <template #groups="{ row }">
               <div class="flex w-full justify-center">
                 <AccountGroupMarks :groups="row.groups" />
@@ -339,6 +456,12 @@ const {
 
             <template #lastUsedAt="{ row }">
               <LastUsedAtCell :value="row.usage.lastUsedAt" :full-display="row.usage.lastUsedAtFullDisplay" />
+            </template>
+
+            <template #addedAtDisplay="{ row }">
+              <span class="whitespace-nowrap font-mono text-cp-sm text-cp-text-secondary" :title="row.addedAtDisplay">
+                {{ row.addedAtDisplay }}
+              </span>
             </template>
 
             <template #actions="{ row }">
@@ -357,6 +480,7 @@ const {
                 @refresh="handleRefresh"
                 @reauthorize="openReauthorizeAccount"
                 @test="openConnectionTest"
+                @diagnostic="handleOpenSingleDiagnostic"
                 @toggle-scheduling="handleToggleScheduling"
               />
             </template>
@@ -389,7 +513,9 @@ const {
     <AccountConnectionTestModal
       v-model="showConnectionTestModal"
       v-model:selected-model="connectionTestSelectedModel"
+      v-model:input-text="connectionTestInputText"
       :account="testingAccount"
+      :content="connectionTestContent"
       :duration-ms="connectionTestDurationMs"
       :error="connectionTestError"
       :finished-at="connectionTestFinishedAt"
@@ -397,12 +523,17 @@ const {
       :refreshing-models="refreshingConnectionTestModels"
       :logs="connectionTestLogs"
       :model="connectionTestModel"
+      :batch-accounts="connectionTestBatchAccounts"
+      :batch-active-account-id="connectionTestBatchActiveAccountId"
+      :batch-results="connectionTestBatchResults"
+      :batch-running="connectionTestBatchRunning"
       :model-options="connectionTestModelOptions"
       :started-at="connectionTestStartedAt"
       :status="connectionTestStatus"
       :status-view="connectionTestStatusView"
       @refresh-models="handleRefreshConnectionTestModels()"
       @test="handleTestConnection()"
+      @select-batch-account="selectBatchAccount"
     />
 
     <AccountImportTasks
@@ -472,6 +603,22 @@ const {
       :groups-loading="groupsLoading"
       :saving="savingBatchEdit"
       @save="saveBatchEdit"
+    />
+
+    <!-- 单账号诊断弹窗 -->
+    <CodexDiagnosticModal
+      v-model="showSingleDiagnosticModal"
+      :account="singleDiagnosticAccount"
+      :initial-record="singleDiagnosticRecord"
+    />
+
+    <!-- 批量诊断弹窗 -->
+    <BatchCodexDiagnosticModal
+      v-model="showBatchDiagnosticModal"
+      :accounts="accounts"
+      :selected-account-ids="batchDiagnosticTargetIds"
+      :groups="groups"
+      :initial-tab="batchDiagnosticInitialTab"
     />
 
     <ZConfirmDialog

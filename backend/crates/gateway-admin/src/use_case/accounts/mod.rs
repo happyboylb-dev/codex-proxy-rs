@@ -50,7 +50,7 @@ use super::{
     validate_prepared_rotation,
 };
 
-const CONNECTION_TEST_INPUT: &str = "Reply with exactly OK.";
+const CONNECTION_TEST_INPUT: &str = "hi";
 
 /// 统一账号页消费的服务
 #[async_trait]
@@ -61,6 +61,11 @@ pub trait AccountsService: Send + Sync {
         page: u32,
         page_size: u32,
     ) -> Result<crate::model::accounts::AccountConcurrencyPage, AdminError>;
+
+    async fn recent_stats(
+        &self,
+        minutes: u32,
+    ) -> Result<std::collections::BTreeMap<String, crate::model::accounts::AccountRecentStatsView>, AdminError>;
 
     async fn list(&self, query: AccountListQuery) -> Result<AccountDirectoryPage, AdminError>;
 
@@ -188,6 +193,15 @@ pub trait AccountsService: Send + Sync {
         account_id: ProviderAccountId,
         upstream_model: UpstreamModelId,
     ) -> Result<AccountConnectionTestEventStream, AdminError>;
+
+    async fn test_connection_with_input(
+        &self,
+        account_id: ProviderAccountId,
+        upstream_model: UpstreamModelId,
+        _input_text: String,
+    ) -> Result<AccountConnectionTestEventStream, AdminError> {
+        self.test_connection(account_id, upstream_model).await
+    }
 }
 
 pub(crate) struct DefaultAccountsService {
@@ -515,6 +529,39 @@ impl AccountsService for DefaultAccountsService {
             .account_concurrency(account_id.as_str(), u64::from(offset), page_size)
             .await
             .map_err(|error| map_store_error(error, "account concurrency"))
+    }
+
+    async fn recent_stats(
+        &self,
+        minutes: u32,
+    ) -> Result<std::collections::BTreeMap<String, crate::model::accounts::AccountRecentStatsView>, AdminError> {
+        let minutes = minutes.clamp(1, 1440);
+        let since = Utc::now() - chrono::Duration::minutes(i64::from(minutes));
+        let records = self
+            .accounts
+            .load_recent_stats(since)
+            .await
+            .map_err(|error| map_store_error(error, "account recent stats"))?;
+        let mut result = std::collections::BTreeMap::new();
+        for record in records {
+            let cache_rate = if record.input_tokens > 0 {
+                record.cached_input_tokens as f64 / record.input_tokens as f64
+            } else {
+                0.0
+            };
+            result.insert(
+                record.account_id.clone(),
+                crate::model::accounts::AccountRecentStatsView {
+                    account_id: record.account_id,
+                    request_count: record.request_count,
+                    error_count: record.error_count,
+                    total_tokens: record.total_tokens,
+                    avg_first_token_ms: record.avg_first_token_ms,
+                    cache_rate,
+                },
+            );
+        }
+        Ok(result)
     }
 
     async fn list(&self, query: AccountListQuery) -> Result<AccountDirectoryPage, AdminError> {
@@ -1088,11 +1135,25 @@ impl AccountsService for DefaultAccountsService {
         account_id: ProviderAccountId,
         upstream_model: UpstreamModelId,
     ) -> Result<AccountConnectionTestEventStream, AdminError> {
+        self.test_connection_with_input(
+            account_id,
+            upstream_model,
+            CONNECTION_TEST_INPUT.to_owned(),
+        )
+        .await
+    }
+
+    async fn test_connection_with_input(
+        &self,
+        account_id: ProviderAccountId,
+        upstream_model: UpstreamModelId,
+        input_text: String,
+    ) -> Result<AccountConnectionTestEventStream, AdminError> {
         let (stored, provider) = self.provider_for_account(&account_id).await?;
         let account = stored.account;
         let model = upstream_model.as_str().to_owned();
         let operation = provider
-            .connection_test_operation(&upstream_model, CONNECTION_TEST_INPUT)
+            .connection_test_operation(&upstream_model, &input_text)
             .await
             .map_err(|error| map_provider_error(error, "provider connection test"))?;
         let initial = vec![
@@ -1101,7 +1162,7 @@ impl AccountsService for DefaultAccountsService {
             },
             AccountConnectionTestEvent::Request {
                 model,
-                input_text: CONNECTION_TEST_INPUT.to_owned(),
+                input_text,
                 stream: true,
                 store: false,
             },

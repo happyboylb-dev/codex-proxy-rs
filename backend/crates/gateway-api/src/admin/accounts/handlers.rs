@@ -12,6 +12,7 @@ where
     Router::new()
         .merge(super::import_tasks::router::<S>())
         .route("/api/admin/accounts", get(list_accounts::<S>))
+        .route("/api/admin/accounts/recent-stats", get(super::recent_stats::get_recent_stats::<S>))
         .route(
             "/api/admin/accounts/concurrency",
             get(super::concurrency::list::<S>),
@@ -73,6 +74,40 @@ where
         .route(
             "/api/admin/accounts/oauth/complete",
             post(complete_account_authorization::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic/schedule",
+            get(super::codex_diagnostic::get_codex_diagnostic_schedule::<S>)
+                .post(super::codex_diagnostic::update_codex_diagnostic_schedule::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic-schedule",
+            get(super::codex_diagnostic::get_codex_diagnostic_schedule::<S>)
+                .post(super::codex_diagnostic::update_codex_diagnostic_schedule::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic/report",
+            post(super::codex_diagnostic::report_codex_diagnostic_schedule::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic-schedule/report",
+            post(super::codex_diagnostic::report_codex_diagnostic_schedule::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic/clear-switch-logs",
+            post(super::codex_diagnostic::clear_codex_diagnostic_switch_logs::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic-schedule/clear-switch-logs",
+            post(super::codex_diagnostic::clear_codex_diagnostic_switch_logs::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic/run",
+            post(super::codex_diagnostic::run_account_codex_diagnostic::<S>),
+        )
+        .route(
+            "/api/admin/accounts/codex-diagnostic/models",
+            get(super::codex_diagnostic::get_codex_diagnostic_models::<S>),
         )
 }
 
@@ -620,11 +655,11 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let (account_id, upstream_model) = query.into_command().map_err(map_wire_error)?;
+    let (account_id, upstream_model, input_text) = query.into_command().map_err(map_wire_error)?;
     let stream = state
         .admin_services()
         .accounts()
-        .test_connection(account_id, upstream_model)
+        .test_connection_with_input(account_id, upstream_model, input_text)
         .await
         .map_err(map_service_error)?
         .map(move |event| {

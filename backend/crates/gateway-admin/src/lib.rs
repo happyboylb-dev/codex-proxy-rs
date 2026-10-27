@@ -28,6 +28,10 @@ pub use use_case::plugins::{PluginDistributionPorts, PluginManagementService, Pl
 pub use use_case::key_usage::KeyUsageService;
 
 pub use use_case::{
+    account_checks::AccountCheckService,
+    codex_diagnostic::{
+        CodexDiagnosticService, DefaultCodexDiagnosticService, SUPPORTED_DIAGNOSTIC_MODELS,
+    },
     account_groups::AccountGroupService,
     accounts::AccountsService,
     auth::AuthService,
@@ -215,6 +219,8 @@ pub struct AdminServices {
     key_usage: Arc<dyn KeyUsageService>,
     accounts: Arc<dyn AccountsService>,
     account_groups: Arc<dyn AccountGroupService>,
+    account_checks: Arc<dyn AccountCheckService>,
+    codex_diagnostic: Arc<dyn CodexDiagnosticService>,
     client_keys: Arc<dyn ClientKeyService>,
     client_distribution: Arc<dyn ClientDistributionService>,
     observability: Arc<dyn ObservabilityService>,
@@ -276,6 +282,16 @@ impl AdminServices {
     #[must_use]
     pub fn account_groups(&self) -> &dyn AccountGroupService {
         self.account_groups.as_ref()
+    }
+
+    #[must_use]
+    pub fn account_checks(&self) -> &dyn AccountCheckService {
+        self.account_checks.as_ref()
+    }
+
+    #[must_use]
+    pub fn codex_diagnostic(&self) -> &dyn CodexDiagnosticService {
+        self.codex_diagnostic.as_ref()
     }
 
     #[must_use]
@@ -482,6 +498,17 @@ async fn initialize_inner(
     public_services.register_settings(&settings)?;
     public_services.register_accounts(&accounts)?;
     public_services.register_usage_data(&usage_data)?;
+    let account_checks = Arc::new(use_case::account_checks::DefaultAccountCheckService::new(
+        store.account_checks(),
+        accounts.clone(),
+        store.accounts(),
+    ));
+    let codex_diagnostic = Arc::new(use_case::codex_diagnostic::DefaultCodexDiagnosticService::new(
+        store.codex_diagnostic(),
+        accounts.clone(),
+        store.accounts(),
+        store.account_groups(),
+    ));
     let services = AdminServices {
         timezone,
         public_services: Arc::new(public_services),
@@ -513,6 +540,8 @@ async fn initialize_inner(
             store.account_runtime(),
             snapshot.clone(),
         )),
+        account_checks,
+        codex_diagnostic: codex_diagnostic.clone(),
         client_keys: Arc::new(DefaultClientKeyService::new(
             store.client_keys(),
             snapshot.clone(),
@@ -583,6 +612,31 @@ async fn initialize_inner(
             },
         )
         .map_err(|_| AdminError::internal("重置卡 Worker 注册失败"))?,
+    ));
+    let id = WorkerId::try_new(WorkerKind::ScheduledAccountCheck, "admin")
+        .map_err(|_| AdminError::internal("账号检测 Worker ID 不合法"))?;
+    let schedule = WorkerSchedule::try_new(
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+        Duration::from_secs(90),
+        Duration::from_secs(30),
+    )
+    .map_err(|_| AdminError::internal("账号检测 Worker 调度配置不合法"))?;
+    let lease = WorkerLeaseRequest::try_new(id.clone(), schedule.leader_lease_ttl())
+        .map_err(|_| AdminError::internal("账号检测 Worker 租约配置不合法"))?;
+    worker_contributions.push(WorkerContribution::Registration(
+        WorkerRegistration::try_new(
+            id,
+            WorkerRunnable::Scheduled {
+                schedule,
+                lease: Some(lease),
+                task: Box::new(use_case::codex_diagnostic::CodexDiagnosticScheduleTask {
+                    service: codex_diagnostic,
+                }),
+            },
+        )
+        .map_err(|_| AdminError::internal("账号检测 Worker 注册失败"))?,
     ));
     Ok(AdminBundle {
         services,

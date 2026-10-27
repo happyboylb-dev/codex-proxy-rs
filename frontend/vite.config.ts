@@ -29,10 +29,11 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
+      host: '127.0.0.1',
       port: 5173,
       proxy: {
         '/dev': {
-          target: 'http://127.0.0.1:8080',
+          target: 'http://127.0.0.1:18080',
           changeOrigin: true,
           cookiePathRewrite: { '/api/auth': '/dev/api/auth' },
           rewrite: path => path.replace(/^\/dev/, ''),

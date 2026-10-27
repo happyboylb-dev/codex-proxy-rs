@@ -1239,6 +1239,13 @@ impl AccountStore for UnusedStore {
         Err(unavailable("account quota window usage"))
     }
 
+    async fn load_recent_stats(
+        &self,
+        _: DateTime<Utc>,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::accounts::AccountRecentStatsRecord>> {
+        Ok(Vec::new())
+    }
+
     async fn load_quota_forecast_history(
         &self,
         _: &AccountUsageWindowQuery,

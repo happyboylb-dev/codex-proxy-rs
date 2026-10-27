@@ -10,6 +10,13 @@ use chrono::{DateTime, Utc};
 use super::backup::BackupStorePorts;
 use crate::model::{
     MutationContext, Revision,
+    account_checks::{
+        AccountCheckPlan, AccountCheckResult, NewAccountCheckPlan, UpdateAccountCheckPlan,
+    },
+    codex_diagnostic::{
+        CodexDiagnosticAccountRecord, CodexDiagnosticRunSummary, CodexDiagnosticScheduleConfig,
+        CodexDiagnosticScheduleState, CodexDiagnosticSwitchLog,
+    },
     account_groups::{
         AccountGroupListQuery, AccountGroupMemberFact, AccountGroupMutation,
         AccountGroupOptionsPage, AccountGroupPage, DeleteAccountGroup, NewAccountGroup,
@@ -17,7 +24,7 @@ use crate::model::{
     },
     accounts::{
         AccountListQuery, AccountPage, AccountPageItem, AccountRuntimeSnapshot,
-        AccountUpdateResult, AccountUsage, AccountUsageWindowQuery, AccountUsageWindowResult,
+        AccountUpdateResult, AccountUsage, AccountRecentStatsRecord, AccountUsageWindowQuery, AccountUsageWindowResult,
         AccountsUpdateResult, BatchUpdateAccounts, DeleteAccounts, UpdateAccount,
     },
     auth::{AdminAuditEvent, AuthSession},
@@ -142,6 +149,12 @@ pub trait AccountStore:
         &self,
         windows: &[AccountUsageWindowQuery],
     ) -> AdminStoreResult<Vec<AccountUsageWindowResult>>;
+
+    /// 查询指定起始时间以来各账号的实时聚合用量与健康统计
+    async fn load_recent_stats(
+        &self,
+        since: DateTime<Utc>,
+    ) -> AdminStoreResult<Vec<AccountRecentStatsRecord>>;
 
     /// 从同一数据库语句取得截止快照的累计用量和有界历史观测
     async fn load_quota_forecast_history(
@@ -542,6 +555,153 @@ pub trait SettingsStore: Send + Sync {
     ) -> AdminStoreResult<AdminApiKeyMutation>;
 }
 
+
+/// 账号检测计划与结果记录的持久化
+#[async_trait]
+pub trait AccountCheckStore: Send + Sync {
+    async fn list_account_check_plans(&self) -> AdminStoreResult<Vec<AccountCheckPlan>>;
+    async fn load_account_check_plan(&self, id: &str) -> AdminStoreResult<Option<AccountCheckPlan>>;
+    async fn create_account_check_plan(
+        &self,
+        input: NewAccountCheckPlan,
+        next_run_at: Option<DateTime<Utc>>,
+    ) -> AdminStoreResult<AccountCheckPlan>;
+    async fn update_account_check_plan(
+        &self,
+        id: &str,
+        input: UpdateAccountCheckPlan,
+        next_run_at: Option<DateTime<Utc>>,
+    ) -> AdminStoreResult<AccountCheckPlan>;
+    async fn delete_account_check_plan(&self, id: &str) -> AdminStoreResult<()>;
+    async fn list_due_account_check_plans(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<AccountCheckPlan>>;
+    async fn complete_account_check(
+        &self,
+        plan_id: &str,
+        next_run_at: DateTime<Utc>,
+        item: AccountCheckResult,
+    ) -> AdminStoreResult<()>;
+    async fn list_account_check_results(
+        &self,
+        plan_id: &str,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<AccountCheckResult>>;
+}
+
+struct UnavailableAccountCheckStore;
+
+#[async_trait]
+impl AccountCheckStore for UnavailableAccountCheckStore {
+    async fn list_account_check_plans(&self) -> AdminStoreResult<Vec<AccountCheckPlan>> {
+        Ok(Vec::new())
+    }
+    async fn load_account_check_plan(&self, _id: &str) -> AdminStoreResult<Option<AccountCheckPlan>> {
+        Ok(None)
+    }
+    async fn create_account_check_plan(
+        &self,
+        _input: NewAccountCheckPlan,
+        _next_run_at: Option<DateTime<Utc>>,
+    ) -> AdminStoreResult<AccountCheckPlan> {
+        Err(AdminStoreError::new(AdminStoreErrorKind::Unavailable, "account_check", "Account check store unavailable"))
+    }
+    async fn update_account_check_plan(
+        &self,
+        _id: &str,
+        _input: UpdateAccountCheckPlan,
+        _next_run_at: Option<DateTime<Utc>>,
+    ) -> AdminStoreResult<AccountCheckPlan> {
+        Err(AdminStoreError::new(AdminStoreErrorKind::Unavailable, "account_check", "Account check store unavailable"))
+    }
+    async fn delete_account_check_plan(&self, _id: &str) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn list_due_account_check_plans(
+        &self,
+        _now: DateTime<Utc>,
+        _limit: u32,
+    ) -> AdminStoreResult<Vec<AccountCheckPlan>> {
+        Ok(Vec::new())
+    }
+    async fn complete_account_check(
+        &self,
+        _plan_id: &str,
+        _next_run_at: DateTime<Utc>,
+        _item: AccountCheckResult,
+    ) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn list_account_check_results(
+        &self,
+        _plan_id: &str,
+        _limit: u32,
+    ) -> AdminStoreResult<Vec<AccountCheckResult>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Codex 降智检测计划、最新汇总、各账号历史与分组流转日志的持久化
+#[async_trait]
+pub trait CodexDiagnosticStore: Send + Sync {
+    async fn get_codex_diagnostic_schedule_state(
+        &self,
+    ) -> AdminStoreResult<CodexDiagnosticScheduleState>;
+
+    async fn update_codex_diagnostic_schedule_config(
+        &self,
+        config: CodexDiagnosticScheduleConfig,
+    ) -> AdminStoreResult<CodexDiagnosticScheduleState>;
+
+    async fn report_codex_diagnostic_schedule(
+        &self,
+        summary: Option<CodexDiagnosticRunSummary>,
+        records: Vec<CodexDiagnosticAccountRecord>,
+    ) -> AdminStoreResult<CodexDiagnosticScheduleState>;
+
+    async fn record_codex_diagnostic_switch_logs(
+        &self,
+        logs: Vec<CodexDiagnosticSwitchLog>,
+    ) -> AdminStoreResult<()>;
+
+    async fn clear_codex_diagnostic_switch_logs(&self) -> AdminStoreResult<()>;
+}
+
+struct UnavailableCodexDiagnosticStore;
+
+#[async_trait]
+impl CodexDiagnosticStore for UnavailableCodexDiagnosticStore {
+    async fn get_codex_diagnostic_schedule_state(
+        &self,
+    ) -> AdminStoreResult<CodexDiagnosticScheduleState> {
+        Ok(CodexDiagnosticScheduleState::default())
+    }
+    async fn update_codex_diagnostic_schedule_config(
+        &self,
+        _config: CodexDiagnosticScheduleConfig,
+    ) -> AdminStoreResult<CodexDiagnosticScheduleState> {
+        Ok(CodexDiagnosticScheduleState::default())
+    }
+    async fn report_codex_diagnostic_schedule(
+        &self,
+        _summary: Option<CodexDiagnosticRunSummary>,
+        _records: Vec<CodexDiagnosticAccountRecord>,
+    ) -> AdminStoreResult<CodexDiagnosticScheduleState> {
+        Ok(CodexDiagnosticScheduleState::default())
+    }
+    async fn record_codex_diagnostic_switch_logs(
+        &self,
+        _logs: Vec<CodexDiagnosticSwitchLog>,
+    ) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn clear_codex_diagnostic_switch_logs(&self) -> AdminStoreResult<()> {
+        Ok(())
+    }
+}
+
 /// 账号目录、运行态与分组所需的 Store 能力集合
 #[derive(Clone)]
 pub struct AdminAccountStorePorts {
@@ -584,6 +744,8 @@ pub struct AdminStorePorts {
     plugin_state: Arc<dyn super::plugins::PluginStateStore>,
     plugin_resources: Arc<dyn super::plugin_resources::PluginResourceStore>,
     usage_data: Arc<dyn super::usage_data::UsageDataStore>,
+    account_checks: Arc<dyn AccountCheckStore>,
+    codex_diagnostic: Arc<dyn CodexDiagnosticStore>,
 }
 
 impl AdminStorePorts {
@@ -635,6 +797,8 @@ impl AdminStorePorts {
             plugin_state,
             plugin_resources,
             usage_data,
+            account_checks: Arc::new(UnavailableAccountCheckStore),
+            codex_diagnostic: Arc::new(UnavailableCodexDiagnosticStore),
         }
     }
 
@@ -681,5 +845,27 @@ impl AdminStorePorts {
     #[must_use]
     pub fn backup(&self) -> BackupStorePorts {
         self.backup.clone()
+    }
+
+    #[must_use]
+    pub fn with_account_checks(mut self, account_checks: Arc<dyn AccountCheckStore>) -> Self {
+        self.account_checks = account_checks;
+        self
+    }
+
+    #[must_use]
+    pub fn with_codex_diagnostic(mut self, codex_diagnostic: Arc<dyn CodexDiagnosticStore>) -> Self {
+        self.codex_diagnostic = codex_diagnostic;
+        self
+    }
+
+    #[must_use]
+    pub fn account_checks(&self) -> Arc<dyn AccountCheckStore> {
+        self.account_checks.clone()
+    }
+
+    #[must_use]
+    pub fn codex_diagnostic(&self) -> Arc<dyn CodexDiagnosticStore> {
+        self.codex_diagnostic.clone()
     }
 }

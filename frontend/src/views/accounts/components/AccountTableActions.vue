@@ -3,7 +3,7 @@ import type { Account } from '@/api'
 
 import { ZIconButton, ZMenuItem, ZPopover } from '@codex-proxy/ui'
 
-import { Download, KeyRound, MoreHorizontal, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
+import { Download, KeyRound, MoreHorizontal, Pencil, Power, RefreshCw, RotateCcw, Sparkles, Trash2, Wifi } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -23,6 +23,7 @@ const emit = defineEmits<{
   delete: [account: Account]
   recover: [accountId: string]
   test: [account: Account]
+  diagnostic: [account: Account]
   refresh: [accountId: string]
   reauthorize: [account: Account]
   downloadModelCatalog: [account: Account]
@@ -62,6 +63,15 @@ const credentialEligible = computed(() => props.account.authenticationKind === '
 
       <template #default="{ close }">
         <div class="w-40 p-1.5">
+          <ZMenuItem
+            v-if="account.provider === 'openai'"
+            @click.stop="(close(), emit('diagnostic', account))"
+          >
+            <template #icon>
+              <Sparkles class="size-3.5 text-purple-600 dark:text-purple-400" />
+            </template>
+            {{ t('accounts.diagnostic.menuAction') }}
+          </ZMenuItem>
           <ZMenuItem
             :loading="testing"
             :disabled="testing"

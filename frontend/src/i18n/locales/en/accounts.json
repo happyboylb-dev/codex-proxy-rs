@@ -40,8 +40,12 @@
       "localTokens": "Locally accumulated tokens",
       "unavailableHelp": "Upstream quota is unavailable, the green bar does not represent remaining quota",
       "totalTokensFor": "Total tokens for {windowLabelDisplay}",
-      "usageRateHelp": "Current usage percentage for the most recently used quota",
+      "usageRateHelp": "Current usage percentages for the 5h and 7d quotas",
       "usageRate": "Usage rate",
+      "usageRateWindows": {
+        "fiveHour": "5h",
+        "sevenDay": "7d"
+      },
       "moreGroups": "{count} more quota groups, expand the account to view them",
       "windows": {
         "fiveHour": "5h limit",
@@ -66,6 +70,14 @@
       "loadingModels": "Loading models",
       "modelPlaceholder": "Select an upstream model",
       "noModels": "The upstream service returned no models",
+      "requestContent": "Request content",
+      "requestContentPlaceholder": "Enter the content to send to the upstream model",
+      "copyResponse": "Copy response content",
+      "responseCopied": "Response content copied",
+      "batchResults": "Batch test results",
+      "batchProgress": "{completed}/{total} completed",
+      "batchTestSelected": "Start batch test",
+      "batchRetry": "Run batch test again",
       "completedAt": "Completed",
       "events": {
         "title": "Event timeline",
@@ -182,7 +194,9 @@
       "exportSelected": "Export ({count})",
       "importTasks": "Import tasks",
       "importAccount": "Import",
-      "editSelected": "Edit ({count})"
+      "editSelected": "Edit ({count})",
+      "testSelected": "Test connection ({count})",
+      "refreshAccounts": "Refresh accounts"
     },
     "modelAccess": {
       "reserve": "Reserve",
@@ -218,7 +232,12 @@
       "quotaLimited": "Quota limited",
       "waitingForQuota": "Waiting for quota reset",
       "pending": "Pending",
-      "disabledError": "Disabled / error"
+      "disabledError": "Disabled / error",
+      "quotaAndConcurrency": "Quota & Concurrency",
+      "fiveHourRemainingQuota": "5h Quota Remaining",
+      "sevenDayRemainingQuota": "7D Quota Remaining",
+      "totalConcurrency": "Total Concurrency",
+      "activeAccountsOnly": "Enabled accounts only ({count})"
     },
     "proxy": {
       "keepCurrent": "Keep current",
@@ -584,6 +603,7 @@
     },
     "fields": {
       "platformType": "Provider",
+      "proxy": "Proxy",
       "accountGrouping": "Groups",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",
@@ -596,7 +616,9 @@
       "credentialsHaveExpired": "Credentials have expired",
       "invalidCredentials": "Invalid credentials",
       "accountUnavailable": "Account is unavailable or has been banned",
-      "count": "Accounts"
+      "count": "Accounts",
+      "resetRemaining": "Reset remaining",
+      "recentStats": "Last {minutes}m Stats"
     },
     "page": {
       "description": "Manage the account pool and monitor availability, quota, and usage",
@@ -619,6 +641,140 @@
       "pasteAtLeastOne": "Paste at least one {label}",
       "missingProvider": "The import file contains no {provider} accounts",
       "importFilesMustBeJsonObjects": "Import files must be JSON objects"
+    },
+    "diagnostic": {
+      "columnLabel": "ModelTrace Diagnostic",
+      "diagnosticSelected": "Diagnose Selected ({count})",
+      "menuAction": "ModelTrace Diagnostic",
+      "status": {
+        "normal": "Normal",
+        "degraded": "Degraded",
+        "uncertain": "Uncertain",
+        "failed": "Failed",
+        "stopped": "Stopped",
+        "running": "Running",
+        "pending": "Pending",
+        "not_run": "Not Run"
+      },
+      "verdict": {
+        "normal": "Normal",
+        "degraded": "Degraded",
+        "uncertain": "Uncertain",
+        "failed": "Failed",
+        "untested": "Untested"
+      },
+      "banner": {
+        "title": "ModelTrace Schedule",
+        "enabled": "Scheduled Diagnostic Running",
+        "disabled": "Scheduled Diagnostic Inactive",
+        "nextRun": "Next Run: {time}",
+        "countdown": "in {countdown}",
+        "running": "Diagnostic in progress…",
+        "lastResult": "Last Result",
+        "summaryNormal": "{count} normal accounts",
+        "summaryDegraded": "{count} degraded accounts",
+        "summaryAbnormal": "{count} abnormal",
+        "configure": "Schedule Settings",
+        "runNow": "Run All Now",
+        "switchLogs": "Switch Logs",
+        "switchLogsCount": "Switch Logs ({count})"
+      },
+      "cell": {
+        "notTested": "Not Tested",
+        "testedAt": "Checked at {time}",
+        "recent10Hint": "Recent 10 runs status bars, click to view details",
+        "tooltipDetail": "Verdict: {verdict} | Time: {time} | Models: {models}"
+      },
+      "singleModal": {
+        "title": "Account ModelTrace Diagnostic",
+        "settings": "Diagnostic Settings",
+        "nativeHint": "Identify true upstream routing and detect silent model degradation via ModelTrace fingerprint database",
+        "chooseModels": "Select Models",
+        "selected": "{count} models selected",
+        "modelHint": "Recommended to prioritize testing gpt-6.1-sol and flagship models",
+        "loadingModels": "Loading available models…",
+        "modelsError": "Failed to load model list",
+        "retry": "Retry",
+        "noModels": "No models available for testing",
+        "search": "Search models",
+        "matchedCount": "{count} matched models",
+        "modelCount": "{count} models total",
+        "clear": "Clear Selection",
+        "start": "Start Diagnostic ({count})",
+        "cancel": "Cancel",
+        "retest": "Retest",
+        "viewResults": "View Results",
+        "historyDiagram": "Diagnostic History",
+        "historyRecent100": "Recent {count} runs",
+        "normalCount": "{count} normal",
+        "degradedCount": "{count} degraded",
+        "abnormalCount": "{count} abnormal",
+        "clickBarHint": "Click any bar below to view details of that run",
+        "viewLatest": "View Latest Run",
+        "runningTitle": "Running Diagnostic…",
+        "results": "Diagnostic Results",
+        "running": "Diagnosing",
+        "finished": "Finished",
+        "cancelled": "Cancelled",
+        "prediction": "Predicted Model",
+        "probability": "Confidence",
+        "reason": "Verdict Basis",
+        "failureReason": "Failure Reason",
+        "errorMessage": "Error Message",
+        "httpStatus": "HTTP Status"
+      },
+      "batchModal": {
+        "title": "Batch Diagnostic & Schedule Settings",
+        "eligibleAccounts": "{count} eligible OpenAI accounts",
+        "skippedAccounts": "{count} unsupported accounts filtered",
+        "setup": "Setup",
+        "results": "Results",
+        "switchLogs": "Switch Logs",
+        "settings": "General Settings",
+        "concurrency": "Concurrency",
+        "concurrencyHint": "Number of parallel account checks, 3~5 recommended to prevent upstream rate limits",
+        "scheduleTitle": "Background Scheduled Diagnostic",
+        "scheduleHint": "Periodically run diagnostics for all eligible accounts via Cron schedule",
+        "scheduleRunningBadge": "Schedule Active",
+        "scheduleRunningDesc": "Cron: {cron}",
+        "stopScheduleBtn": "Stop Schedule",
+        "scheduleCron": "Cron Expression (min hour dom month dow)",
+        "scheduleCronInvalid": "Invalid Cron expression, please input standard 5-field format",
+        "scheduleNextRun": "Estimated Next Run: {time} (in {countdown})",
+        "quickPresets": "Quick Presets",
+        "cronPresets": {
+          "every15m": "Every 15 min",
+          "every30m": "Every 30 min",
+          "every1h": "Every 1 hour",
+          "every2h": "Every 2 hours",
+          "everyDay": "Daily 00:00"
+        },
+        "autoSwitchGroupTitle": "Automatic Group Routing",
+        "autoSwitchGroupHint": "Automatically move degraded accounts into degraded group and restore to normal group when healthy",
+        "normalGroup": "Normal Status Group",
+        "degradedGroup": "Degraded Status Group",
+        "saveScheduleConfig": "Save Schedule",
+        "saveSuccess": "Diagnostic schedule updated",
+        "startBatch": "Start Batch Diagnostic ({count})",
+        "clearLogs": "Clear Switch Logs",
+        "clearLogsConfirm": "Are you sure you want to clear all group switch logs?",
+        "emptyLogs": "No account group switch logs yet",
+        "colAccount": "Account",
+        "colFromGroup": "From Group",
+        "colToGroup": "To Group",
+        "colVerdict": "Verdict",
+        "colTime": "Switched At"
+      }
+    },
+    "recentStats": {
+      "columnLabel": "Last {minutes}m Stats",
+      "filterLabel": "Window",
+      "minuteUnit": "min",
+      "errorCount": "Errors",
+      "requestCount": "Requests",
+      "tokens": "Tokens",
+      "avgFirstTokenMs": "Avg TTFT",
+      "cacheRate": "Cache Rate"
     }
   }
 }

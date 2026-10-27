@@ -229,6 +229,7 @@ fn parse_sort_field(value: &str) -> Option<AccountSortField> {
         "usage" => Some(AccountSortField::Usage),
         "lastUsedAt" => Some(AccountSortField::LastUsedAt),
         "expiresAt" => Some(AccountSortField::ExpiresAt),
+        "createdAt" | "addedAt" => Some(AccountSortField::CreatedAt),
         _ => None,
     }
 }
@@ -268,6 +269,7 @@ pub struct AccountSummaryView {
 pub struct AccountView {
     pub capabilities: AccountCapabilitiesView,
     pub outbound_proxy_id: Option<String>,
+    pub outbound_proxy_name: Option<String>,
     pub outbound_proxy_endpoint: Option<String>,
     pub id: String,
     pub name: String,
@@ -424,6 +426,7 @@ pub struct AccountQuotaWindowView {
     pub limit_reached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_usage: Option<serde_json::Value>,
+    pub reset_at: Option<String>,
     pub reset_at_display: String,
 }
 
@@ -691,6 +694,8 @@ impl AccountRefreshRequest {
 pub struct AccountTestQuery {
     pub account_id: String,
     pub model_id: String,
+    #[serde(default)]
+    pub input_text: Option<String>,
 }
 
 impl AccountTestQuery {
@@ -699,17 +704,27 @@ impl AccountTestQuery {
         if self.model_id.trim().is_empty() || self.model_id.chars().any(char::is_control) {
             return Err(WireValidationError::new("modelId"));
         }
+        if self.input_text.as_deref().is_some_and(|value| {
+            value.is_empty()
+                || value.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+                || value.chars().count() > 16_384
+        }) {
+            return Err(WireValidationError::new("inputText"));
+        }
         Ok(())
     }
 
     pub(super) fn into_command(
         self,
-    ) -> Result<(ProviderAccountId, UpstreamModelId), WireValidationError> {
+    ) -> Result<(ProviderAccountId, UpstreamModelId, String), WireValidationError> {
         self.validate()?;
         Ok((
             ProviderAccountId::new(self.account_id)
                 .map_err(|_| WireValidationError::new("accountId"))?,
             UpstreamModelId::new(self.model_id).map_err(|_| WireValidationError::new("modelId"))?,
+            self.input_text.unwrap_or_else(|| "hi".to_owned()),
         ))
     }
 }

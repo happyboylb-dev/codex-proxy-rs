@@ -5,7 +5,7 @@ import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
 import AccountUsageWindow from '@/components/account/account-usage-window/index.vue'
-import { quotaWindowPresentation } from '@/components/account/account-usage-window/presenter'
+import { quotaWindowLabel, quotaWindowPresentation } from '@/components/account/account-usage-window/presenter'
 import { groupedAccountQuotaWindows, usageWindowLabels, visibleSummaryQuotaWindows } from '../../constants'
 import AccountCapacityIndicator from '../AccountCapacityIndicator.vue'
 import AccountQuotaSummaryEntry from './Entry.vue'
@@ -28,10 +28,42 @@ const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
   props.account.usage.models,
 ))
 const currentUsageWindow = computed(() => representativeQuotaWindow(recentUsageEntry.value))
-const currentUsageDisplay = computed(() => currentUsageWindow.value?.usedPercentDisplay ?? '—')
-const currentUsageTextClass = computed(() => currentUsageWindow.value
-  ? quotaWindowPresentation(currentUsageWindow.value, '2px').percentTextClass
-  : 'text-cp-text-quaternary')
+const usageRateWindows = computed(() => {
+  const windows = recentUsageEntry.value?.windows ?? []
+  const targetPeriods = [
+    {
+      seconds: 18_000,
+      label: t('accounts.quota.usageRateWindows.fiveHour'),
+    },
+    {
+      seconds: 604_800,
+      label: t('accounts.quota.usageRateWindows.sevenDay'),
+    },
+  ]
+  const targeted = targetPeriods.flatMap((period) => {
+    const window = windows.find((candidate) => {
+      if (typeof candidate.windowSeconds !== 'number')
+        return false
+      return Math.abs(candidate.windowSeconds - period.seconds) <= period.seconds * 0.05
+    })
+    return window
+      ? [
+          { window, label: period.label },
+        ]
+      : []
+  })
+  if (targeted.length > 0)
+    return targeted
+
+  return currentUsageWindow.value
+    ? [
+        {
+          window: currentUsageWindow.value,
+          label: quotaWindowLabel(currentUsageWindow.value, false),
+        },
+      ]
+    : []
+})
 const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length - 1, 0))
 </script>
 
@@ -70,14 +102,24 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
           </span>
         </span>
         <span
-          v-if="currentUsageWindow"
-          class="flex shrink-0 items-baseline gap-1 text-[9px] font-emphasis text-cp-text-quaternary"
+          v-if="usageRateWindows.length > 0"
+          class="grid shrink-0 justify-items-end gap-y-0.5 text-[9px] font-emphasis text-cp-text-quaternary"
           :title="t('accounts.quota.usageRateHelp')"
         >
-          <span>{{ t('accounts.quota.usageRate') }}</span>
-          <strong class="font-mono font-heavy tabular-nums" :class="currentUsageTextClass">
-            {{ currentUsageDisplay }}
-          </strong>
+          <span
+            v-for="entry in usageRateWindows"
+            :key="entry.window.key"
+            class="flex items-baseline gap-1 whitespace-nowrap"
+          >
+            <span>{{ t('accounts.quota.usageRate') }}</span>
+            <span class="text-cp-text-tertiary">{{ entry.label }}</span>
+            <strong
+              class="font-mono font-heavy tabular-nums"
+              :class="quotaWindowPresentation(entry.window, '2px').percentTextClass"
+            >
+              {{ entry.window.usedPercentDisplay }}
+            </strong>
+          </span>
         </span>
       </div>
 
