@@ -82,13 +82,14 @@ function connectionLogClass(tone: string) {
         v-if="batchAccounts.length === 0"
         class="flex items-center justify-between gap-4 rounded-cp-card bg-cp-fill-quaternary px-4 py-3"
       >
-        <AccountIdentityCell :account="account" size="lg" show-plan />
+        <AccountIdentityCell :account="account" size="lg" show-plan show-notes />
         <AccountStatusBadge
           :status="account.status"
           :error-reason="account.errorReason"
           :error-message="account.errorMessage"
           :rate-limit-recovery-display="account.quota.rateLimitRecoveryDisplay"
           :rate-limit-reason="account.quota.rateLimitReason"
+          :protection-rules="account.quota.protectionRules"
           :recovery-probe-required="account.quota.recoveryProbeRequired"
           :next-refresh-at="account.nextRefreshAt"
           :next-refresh-at-display="account.nextRefreshAtDisplay"
