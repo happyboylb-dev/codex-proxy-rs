@@ -210,6 +210,7 @@ const {
   configurationReady,
   showEditModal,
   editingAccount,
+  name: editingName,
   notes: editingNotes,
   schedulingEnabled,
   concurrencyLimit: editingConcurrencyLimit,
@@ -393,6 +394,12 @@ function formatDateTime(value: string | null | undefined): string {
 
             <template #identity="{ row }">
               <AccountIdentityCell :account="row" show-notes />
+            </template>
+
+            <template #name="{ row }">
+              <span class="block max-w-full truncate text-center" :title="row.name">
+                {{ row.name }}
+              </span>
             </template>
 
             <template #provider="{ row }">
@@ -594,6 +601,7 @@ function formatDateTime(value: string | null | undefined): string {
       v-model="showEditModal"
       v-model:api-key="editingApiKey"
       v-model:oauth-transport="editingOAuthTransport"
+      v-model:name="editingName"
       v-model:notes="editingNotes"
       v-model:enabled="schedulingEnabled"
       v-model:concurrency-limit="editingConcurrencyLimit"

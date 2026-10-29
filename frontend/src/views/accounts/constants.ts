@@ -37,6 +37,12 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     sortable: 'email',
   },
   {
+    key: 'name',
+    label: t('common.fields.name'),
+    kind: 'custom',
+    size: 'lg',
+  },
+  {
     key: 'provider',
     label: t('accounts.fields.platformType'),
     kind: 'meta',

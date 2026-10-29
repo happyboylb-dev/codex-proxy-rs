@@ -1180,6 +1180,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     let result = store
         .update_account(
             UpdateAccount {
+                name: None,
                 notes: None,
                 model_access: Default::default(),
                 outbound_proxy: None,
@@ -1261,6 +1262,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         request_id: "proxy-edit".to_owned(),
     };
     let command = UpdateAccount {
+        name: None,
         notes: None,
         model_access: Default::default(),
         account_id: "acct_proxy".to_owned(),
@@ -1334,6 +1336,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
     };
     let command = UpdateAccount {
         account_id: "acct_notes".to_owned(),
+        name: None,
         notes: Some("  团队备用\n下月续费  ".to_owned()),
         enabled: true,
         concurrency_limit: None,
@@ -1364,6 +1367,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
     store
         .update_account(
             UpdateAccount {
+                name: None,
                 notes: None,
                 ..command.clone()
             },
@@ -1439,6 +1443,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
     store
         .update_account(
             UpdateAccount {
+                name: None,
                 notes: Some(" \n\t ".to_owned()),
                 ..command
             },
@@ -1483,6 +1488,7 @@ async fn invalid_account_notes_roll_back_scheduling_revision_and_audit() {
         .update_account(
             UpdateAccount {
                 account_id: "acct_notes".to_owned(),
+                name: None,
                 notes: Some("备".repeat(501)),
                 enabled: false,
                 concurrency_limit: None,
@@ -2507,6 +2513,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
 
     let revision = repository
         .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
+            name: None,
             notes: None,
             model_access: Default::default(),
             outbound_proxy: None,
@@ -2576,6 +2583,7 @@ async fn credential_rotation_and_settings_share_one_transaction() {
     .expect("seed group");
     let settings = UpdateAccount {
         account_id: ACCOUNT_ID.to_owned(),
+        name: None,
         notes: Some("统一保存".to_owned()),
         enabled: false,
         concurrency_limit: Some(AccountConcurrencyLimit::new(3).unwrap()),
@@ -3298,6 +3306,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
     admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                name: None,
                 notes: None,
                 model_access: Default::default(),
                 account_id: id.as_str().to_owned(),

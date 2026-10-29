@@ -17,6 +17,7 @@ export function useAccountEditor(options: {
   const showEditModal = shallowRef(false)
   // 保存后列表可能因筛选移除该账号，编辑窗口的退场仍需保留原账号内容。
   const editingAccount = shallowRef<Account | null>(null)
+  const name = shallowRef('')
   const notes = shallowRef('')
   const schedulingEnabled = shallowRef(true)
   const concurrencyLimit = shallowRef('')
@@ -70,6 +71,7 @@ export function useAccountEditor(options: {
   function open(account: Account) {
     clearCredentials()
     editingAccount.value = account
+    name.value = account.name ?? ''
     notes.value = account.notes ?? ''
     proxyMode.value = 'preserve'
     proxyId.value = ''
@@ -109,6 +111,11 @@ export function useAccountEditor(options: {
       ZNotification.warning({ message: modelError })
       return
     }
+    const trimmedName = name.value.trim()
+    if (!trimmedName) {
+      ZNotification.warning({ message: t('accounts.editor.nameRequired') })
+      return
+    }
     const scheduling = parseAccountSchedulingForm(concurrencyLimit.value, weight.value)
     if (proxyMode.value === 'proxy' && !proxyId.value.trim()) {
       ZNotification.warning({
@@ -124,6 +131,7 @@ export function useAccountEditor(options: {
     await saveAction.run(async () => {
       const settings = {
         accountId,
+        name: trimmedName,
         notes: notes.value,
         outboundProxyId: proxyMode.value === 'preserve'
           ? undefined
@@ -188,6 +196,7 @@ export function useAccountEditor(options: {
     configurationReady,
     showEditModal,
     editingAccount,
+    name,
     notes,
     schedulingEnabled,
     concurrencyLimit,

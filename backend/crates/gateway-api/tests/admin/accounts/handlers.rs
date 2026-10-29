@@ -580,3 +580,32 @@ async fn concurrency_details_require_admin_validate_paging_and_report_lease_time
         }
     }
 }
+
+#[tokio::test]
+async fn account_update_validates_name() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let input = serde_json::json!({
+        "accountId": "acct_api",
+        "enabled": true,
+        "concurrencyLimit": null,
+        "weight": 1,
+        "groupIds": [],
+        "name": "",
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/admin/accounts/update")
+        .header("x-request-id", "req_name_validation")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, "cpr_session=valid-session")
+        .body(Body::from(input.to_string()))
+        .unwrap();
+    let response = admin::router::<AdminTestState>()
+        .with_state(fixture.state())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

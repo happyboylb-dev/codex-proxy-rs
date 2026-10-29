@@ -3,7 +3,7 @@ import type { ApiKeyAccountForm } from '../utils/upstreamApiKey'
 
 import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
 
-import { ZButton, ZDialog, ZFormItem, ZSegmented, ZTextarea } from '@codex-proxy/ui'
+import { ZButton, ZDialog, ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
 
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account/AccountPlanBadge.vue'
@@ -34,6 +34,7 @@ const transportOptions = [
   { label: 'WS', value: 'prefer_websocket' },
   { label: 'SSE', value: 'http' },
 ]
+const name = defineModel<string>('name', { required: true })
 const notes = defineModel<string>('notes', { required: true })
 const enabled = defineModel<boolean>('enabled', { required: true })
 const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
@@ -69,6 +70,15 @@ const selectedGroupIds = defineModel<string[]>('selectedGroupIds', { required: t
           />
         </div>
       </div>
+
+      <ZFormItem :label="t('common.fields.name')" required>
+        <ZInput
+          v-model="name"
+          :maxlength="100"
+          :placeholder="t('accounts.editor.namePlaceholder')"
+          :disabled="saving"
+        />
+      </ZFormItem>
 
       <ZFormItem v-if="isOpenAiOAuthAccount(account)" :label="t('accounts.editor.transportLabel')">
         <ZSegmented v-model="oauthTransport" :aria-label="t('accounts.editor.transportLabel')" :options="transportOptions" :disabled="saving || !configurationReady" />
