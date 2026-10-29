@@ -37,7 +37,7 @@ impl CodexDiagnosticStore for MemoryCodexDiagnosticStore {
         }
         config.concurrency = config.concurrency.clamp(1, 10);
         if config.enabled {
-            if let Ok(next) = compute_codex_diagnostic_next_run(&config.cron_expression, Utc::now()) {
+            if let Ok(next) = compute_codex_diagnostic_next_run(&config.cron_expression, Utc::now(), chrono_tz::UTC) {
                 config.next_run_at = Some(next.timestamp_millis());
             }
         } else {
@@ -95,15 +95,20 @@ fn test_codex_diagnostic_next_run_calculation() {
     let base_time = Utc.with_ymd_and_hms(2026, 10, 27, 10, 15, 0).unwrap();
 
     // 默认空表达式 -> 每小时整点 "0 * * * *"
-    let next_hourly = compute_codex_diagnostic_next_run("", base_time).unwrap();
+    let next_hourly = compute_codex_diagnostic_next_run("", base_time, chrono_tz::UTC).unwrap();
     assert_eq!(next_hourly, Utc.with_ymd_and_hms(2026, 10, 27, 11, 0, 0).unwrap());
 
-    // 每天固定点 "30 3 * * *" -> 下次是次日凌晨 03:30
-    let next_daily = compute_codex_diagnostic_next_run("30 3 * * *", base_time).unwrap();
+    // 每天固定点 "30 3 * * *" (UTC) -> 下次是次日凌晨 03:30
+    let next_daily = compute_codex_diagnostic_next_run("30 3 * * *", base_time, chrono_tz::UTC).unwrap();
     assert_eq!(next_daily, Utc.with_ymd_and_hms(2026, 10, 28, 3, 30, 0).unwrap());
 
+    // 按亚洲/上海时区 (UTC+8): base_time 是北京时间 18:15。
+    // "30 3 * * *" 指北京时间 03:30 (即 UTC 前一天 19:30)。下次应为 2026-10-28 03:30 CST -> 2026-10-27 19:30 UTC
+    let next_shanghai = compute_codex_diagnostic_next_run("30 3 * * *", base_time, chrono_tz::Asia::Shanghai).unwrap();
+    assert_eq!(next_shanghai, Utc.with_ymd_and_hms(2026, 10, 27, 19, 30, 0).unwrap());
+
     // 非法表达式
-    assert!(compute_codex_diagnostic_next_run("invalid-cron-expr", base_time).is_err());
+    assert!(compute_codex_diagnostic_next_run("invalid-cron-expr", base_time, chrono_tz::UTC).is_err());
 }
 
 #[tokio::test]

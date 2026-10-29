@@ -676,6 +676,8 @@
         "summaryAbnormal": "{count} abnormal",
         "configure": "Schedule Settings",
         "runNow": "Run All Now",
+        "stopSchedule": "Stop Schedule",
+        "stopSuccess": "Scheduled diagnostic stopped",
         "switchLogs": "Switch Logs",
         "switchLogsCount": "Switch Logs ({count})"
       },
@@ -763,7 +765,11 @@
         "colFromGroup": "From Group",
         "colToGroup": "To Group",
         "colVerdict": "Verdict",
-        "colTime": "Switched At"
+        "colTime": "Switched At",
+        "resultAccount": "Account",
+        "resultNotes": "Notes",
+        "resultDetails": "Diagnostic Result",
+        "resultPrediction": "Predicted {model}"
       }
     },
     "recentStats": {

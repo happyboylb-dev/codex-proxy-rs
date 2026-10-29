@@ -21,7 +21,6 @@ use gateway_core::{
     routing::{AccountGroupId, UpstreamModelId},
     task::{ScheduledTask, WorkerCycleContext, WorkerTaskError},
 };
-use tokio::sync::Semaphore;
 
 use crate::{
     model::{
@@ -96,6 +95,7 @@ pub struct DefaultCodexDiagnosticService {
     accounts: Arc<dyn AccountsService>,
     account_store: Arc<dyn AccountStore>,
     account_group_store: Arc<dyn AccountGroupStore>,
+    timezone: gateway_core::time::DeploymentTimeZone,
 }
 
 impl DefaultCodexDiagnosticService {
@@ -105,12 +105,14 @@ impl DefaultCodexDiagnosticService {
         accounts: Arc<dyn AccountsService>,
         account_store: Arc<dyn AccountStore>,
         account_group_store: Arc<dyn AccountGroupStore>,
+        timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Self {
         Self {
             store,
             accounts,
             account_store,
             account_group_store,
+            timezone,
         }
     }
 
@@ -516,7 +518,7 @@ impl CodexDiagnosticService for DefaultCodexDiagnosticService {
         let next_run = match cfg.next_run_at {
             Some(milli) => milli,
             None => {
-                if let Ok(next) = compute_codex_diagnostic_next_run(&cfg.cron_expression, now) {
+                if let Ok(next) = compute_codex_diagnostic_next_run(&cfg.cron_expression, now, self.timezone.iana()) {
                     cfg.next_run_at = Some(next.timestamp_millis());
                     let _ = self
                         .store
@@ -539,31 +541,47 @@ impl CodexDiagnosticService for DefaultCodexDiagnosticService {
         );
 
         let concurrency = cfg.concurrency.clamp(1, 10);
-        let semaphore = Arc::new(Semaphore::new(concurrency));
         let models = if cfg.target_models.is_empty() {
             vec!["gpt-6.1-sol".to_owned(), "gpt-5.6-sol".to_owned()]
         } else {
             cfg.target_models.clone()
         };
 
-        let mut tasks = Vec::new();
-        for account_id in &cfg.target_account_ids {
-            if cancellation.is_cancelled() {
-                break;
+        // 使用 buffer_unordered 实现有界并发调度，避免在循环中同步获取信号量导致构造期死锁
+        let tasks = cfg.target_account_ids.iter().cloned().map(|acc_id| {
+            let models = models.clone();
+            let cancellation = cancellation.clone();
+            async move {
+                if cancellation.is_cancelled() {
+                    return None;
+                }
+                // 单账号检测设置最长 60 秒超时，防止上游连接挂起导致工作协程永久阻塞
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(60),
+                    self.execute_account_diagnostic(&acc_id, &models),
+                )
+                .await
+                {
+                    Ok(record) => Some(record),
+                    Err(_) => {
+                        tracing::warn!(account_id = %acc_id, "账号降智检测执行超时(60s)");
+                        Some(CodexDiagnosticAccountRecord {
+                            account_id: acc_id,
+                            verdict: "failed".to_owned(),
+                            checked_at: Utc::now().to_rfc3339(),
+                            items: vec![],
+                        })
+                    }
+                }
             }
-            let permit = match semaphore.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => break,
-            };
-            let acc_id = account_id.clone();
-            let models_clone = models.clone();
-            tasks.push(async move {
-                let _permit = permit;
-                self.execute_account_diagnostic(&acc_id, &models_clone).await
-            });
-        }
+        });
 
-        let records = futures::future::join_all(tasks).await;
+        let results: Vec<Option<CodexDiagnosticAccountRecord>> = futures::stream::iter(tasks)
+            .buffer_unordered(concurrency)
+            .collect()
+            .await;
+
+        let records: Vec<CodexDiagnosticAccountRecord> = results.into_iter().flatten().collect();
 
         let mut normal_count = 0;
         let mut degraded_count = 0;
@@ -604,7 +622,7 @@ impl CodexDiagnosticService for DefaultCodexDiagnosticService {
         self.switch_account_groups(&cfg, &records).await;
 
         // 重新推算下次运行时间
-        if let Ok(next) = compute_codex_diagnostic_next_run(&cfg.cron_expression, Utc::now()) {
+        if let Ok(next) = compute_codex_diagnostic_next_run(&cfg.cron_expression, Utc::now(), self.timezone.iana()) {
             cfg.next_run_at = Some(next.timestamp_millis());
         } else {
             cfg.next_run_at = None;

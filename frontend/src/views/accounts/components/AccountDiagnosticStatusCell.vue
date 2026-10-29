@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
 import type { HistorySlot } from '@/composables/useCodexDiagnosticStore'
-import { AlertCircle, AlertTriangle, CheckCircle2, Clock, Sparkles, XCircle } from '@lucide/vue'
+import { AlertCircle, AlertTriangle, CheckCircle2, Clock, Sparkles } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCodexDiagnosticStore } from '@/composables/useCodexDiagnosticStore'
@@ -55,9 +55,10 @@ function barColorClass(slot: HistorySlot) {
     case 'degraded':
       return 'bg-red-500 hover:bg-red-600 dark:bg-red-400 cursor-pointer shadow-sm'
     case 'uncertain':
+    case 'failed':
       return 'bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 cursor-pointer shadow-sm'
     default:
-      return 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 cursor-pointer shadow-sm'
+      return 'bg-amber-500 hover:bg-amber-600 dark:bg-amber-400 cursor-pointer shadow-sm'
   }
 }
 
@@ -78,9 +79,10 @@ function verdictToneBadgeClass(verdict?: string) {
     case 'degraded':
       return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
     case 'uncertain':
+    case 'failed':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     default:
-      return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
   }
 }
 </script>
@@ -102,8 +104,8 @@ function verdictToneBadgeClass(verdict?: string) {
         >
           <CheckCircle2 v-if="latestRecord.verdict === 'normal'" class="size-3.5 text-emerald-600 dark:text-emerald-400" />
           <AlertCircle v-else-if="latestRecord.verdict === 'degraded'" class="size-3.5 text-red-600 dark:text-red-400" />
-          <AlertTriangle v-else-if="latestRecord.verdict === 'uncertain'" class="size-3.5 text-amber-600 dark:text-amber-400" />
-          <XCircle v-else class="size-3.5 text-rose-600 dark:text-rose-400" />
+          <AlertTriangle v-else-if="latestRecord.verdict === 'uncertain' || latestRecord.verdict === 'failed'" class="size-3.5 text-amber-600 dark:text-amber-400" />
+          <AlertTriangle v-else class="size-3.5 text-amber-600 dark:text-amber-400" />
           <span>{{ t(`accounts.diagnostic.verdict.${latestRecord.verdict}`) }}</span>
         </button>
 

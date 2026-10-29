@@ -676,6 +676,8 @@
         "summaryAbnormal": "{count} 个异常",
         "configure": "调度设置",
         "runNow": "立即全量检测",
+        "stopSchedule": "停止定时",
+        "stopSuccess": "定时检测任务已停止",
         "switchLogs": "流转记录",
         "switchLogsCount": "流转记录 ({count})"
       },
@@ -763,7 +765,11 @@
         "colFromGroup": "原分组",
         "colToGroup": "目标分组",
         "colVerdict": "判定结果",
-        "colTime": "流转时间"
+        "colTime": "流转时间",
+        "resultAccount": "账号名",
+        "resultNotes": "备注",
+        "resultDetails": "检测结果",
+        "resultPrediction": "预测 {model}"
       }
     },
     "recentStats": {

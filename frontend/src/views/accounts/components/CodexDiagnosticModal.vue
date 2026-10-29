@@ -13,7 +13,6 @@ import {
   Info,
   RotateCcw,
   Sparkles,
-  XCircle,
 } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -204,7 +203,7 @@ async function startDiagnostic() {
 
       try {
         const resp = await runCodexDiagnostic(props.account.id, [entry.model], abortController.signal)
-        const diag = resp.items?.find(it => it.model === entry.model)
+        const diag = resp?.items?.find(it => it.model === entry.model)
         if (diag) {
           entry.result = diag
           entry.status = diag.status
@@ -253,7 +252,7 @@ async function startDiagnostic() {
       else if (resultsItems.some(it => it.status === 'uncertain')) {
         verdict = 'uncertain'
       }
-      else if (resultsItems.every(it => it.status === 'normal')) {
+      else if (resultsItems.length > 0 && resultsItems.every(it => it.status === 'normal')) {
         verdict = 'normal'
       }
       else {
@@ -296,9 +295,10 @@ function barToneClass(verdict?: string) {
     case 'degraded':
       return 'bg-red-500 hover:bg-red-600'
     case 'uncertain':
+    case 'failed':
       return 'bg-amber-500 hover:bg-amber-600'
     default:
-      return 'bg-rose-600 hover:bg-rose-700'
+      return 'bg-amber-500 hover:bg-amber-600'
   }
 }
 
@@ -309,13 +309,14 @@ function statusBadgeClass(status: string) {
     case 'degraded':
       return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
     case 'uncertain':
+    case 'failed':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     case 'running':
       return 'bg-cp-primary-container text-cp-primary border-cp-primary/30'
     case 'pending':
       return 'bg-cp-surface-tertiary text-cp-text-secondary border-cp-border'
     default:
-      return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
   }
 }
 </script>
@@ -482,9 +483,9 @@ function statusBadgeClass(status: string) {
             <div class="flex items-center gap-2 min-w-0">
               <CheckCircle2 v-if="entry.status === 'normal'" class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <AlertCircle v-else-if="entry.status === 'degraded'" class="size-4 shrink-0 text-red-600 dark:text-red-400" />
-              <AlertTriangle v-else-if="entry.status === 'uncertain'" class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <AlertTriangle v-else-if="entry.status === 'uncertain' || entry.status === 'failed'" class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <RotateCcw v-else-if="entry.status === 'running'" class="size-4 shrink-0 text-cp-primary animate-spin" />
-              <XCircle v-else class="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <AlertTriangle v-else class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
 
               <span class="font-mono text-xs font-semibold text-cp-text-primary truncate">
                 {{ entry.model }}

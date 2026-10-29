@@ -222,7 +222,7 @@ async fn connect(
         usage_data,
     )
     .with_account_checks(Arc::new(postgres::PgAccountCheckStore::new(pool.clone())))
-    .with_codex_diagnostic(Arc::new(postgres::PgCodexDiagnosticStore::new(pool.clone())));
+    .with_codex_diagnostic(Arc::new(postgres::PgCodexDiagnosticStore::new(pool.clone()).with_timezone(config.timezone)));
 
     let execution_repository = Arc::new(postgres::PgExecutionStore::new(pool.clone()));
     let (execution, execution_writer) =

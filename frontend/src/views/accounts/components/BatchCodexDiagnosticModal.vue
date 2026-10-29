@@ -7,12 +7,12 @@ import type {
 } from '@/api'
 import { ZButton, ZDialog, ZInput, ZSelect } from '@codex-proxy/ui'
 import {
-  AlertCircle,
   ArrowRight,
   Clock,
   Play,
   RotateCcw,
   Save,
+  Square,
   Trash2,
 } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
@@ -38,8 +38,9 @@ const {
   lastBatchSummary,
   switchLogs,
   clearSwitchLogs,
-  saveRecords,
+  reportBatchResult,
   setLastSummary,
+  getRecord,
   startSchedule,
   stopSchedule,
 } = useCodexDiagnosticStore()
@@ -77,6 +78,22 @@ const batchCompletedCount = ref(0)
 const batchTotalCount = ref(0)
 const currentBatchRecords = ref<AccountDiagnosticRecord[]>([])
 let abortController: AbortController | null = null
+
+const persistedBatchRecords = computed(() => {
+  const targetIds = scheduleConfig.value.targetAccountIds.length > 0
+    ? scheduleConfig.value.targetAccountIds
+    : eligibleAccounts.value.map(account => account.id)
+  return targetIds
+    .map(accountId => getRecord(accountId))
+    .filter((record): record is AccountDiagnosticRecord => Boolean(record))
+})
+
+const displayBatchRecords = computed(() => {
+  if (currentBatchRecords.value.length > 0) {
+    return currentBatchRecords.value
+  }
+  return lastBatchSummary.value ? persistedBatchRecords.value : []
+})
 
 const cronNextRunPreview = computed(() => {
   return formatCronNextRun(scheduleCronExpression.value)
@@ -296,6 +313,23 @@ async function handleSaveScheduleConfig() {
   }
 }
 
+async function handleStopSchedule() {
+  if (savingSchedule.value)
+    return
+  savingSchedule.value = true
+  try {
+    await stopSchedule()
+    enableSchedule.value = false
+    ZNotification.success({ message: t('accounts.diagnostic.banner.stopSuccess') })
+  }
+  catch (err: any) {
+    ZNotification.error({ message: err?.message || '停止定时检测任务失败' })
+  }
+  finally {
+    savingSchedule.value = false
+  }
+}
+
 async function startBatchDiagnostic() {
   const accountList = eligibleAccounts.value.filter(a => targetAccountIds.value.has(a.id))
   if (accountList.length === 0 || selectedModels.value.length === 0)
@@ -347,7 +381,7 @@ async function startBatchDiagnostic() {
           break
         try {
           const resp = await runCodexDiagnostic(account.id, [model], abortController?.signal)
-          const diag = resp.items?.find(it => it.model === model)
+          const diag = resp?.items?.find(it => it.model === model)
           if (diag) {
             accountItems.push({
               model,
@@ -389,7 +423,7 @@ async function startBatchDiagnostic() {
       else if (accountItems.some(it => it.status === 'uncertain')) {
         verdict = 'uncertain'
       }
-      else if (accountItems.every(it => it.status === 'normal')) {
+      else if (accountItems.length > 0 && accountItems.every(it => it.status === 'normal')) {
         verdict = 'normal'
       }
       else {
@@ -413,7 +447,6 @@ async function startBatchDiagnostic() {
     await Promise.all(workerPromises)
 
     if (accumulatedRecords.length > 0) {
-      saveRecords(accumulatedRecords)
       const summary = {
         checked_at: new Date().toISOString(),
         total: accountList.length,
@@ -424,7 +457,7 @@ async function startBatchDiagnostic() {
         untested: Math.max(0, accountList.length - accumulatedRecords.length),
         degraded_account_ids: accumulatedRecords.filter(r => r.verdict === 'degraded').map(r => r.accountId),
       }
-      setLastSummary(summary)
+      await reportBatchResult(summary, accumulatedRecords)
     }
   }
   finally {
@@ -446,9 +479,59 @@ function clearBatchResults() {
   currentBatchRecords.value = []
 }
 
+function getAccount(accId: string | number) {
+  return props.accounts.find(a => String(a.id) === String(accId))
+}
+
 function getAccountName(accId: string | number): string {
-  const found = props.accounts.find(a => String(a.id) === String(accId))
-  return found?.name || `账号 #${accId}`
+  const found = getAccount(accId)
+  return found?.email?.trim() || found?.name?.trim() || `账号 #${accId}`
+}
+
+function getAccountNotes(accId: string | number): string {
+  return getAccount(accId)?.notes?.trim() || '—'
+}
+
+function getAccountTooltip(acc?: Account | null): string {
+  if (!acc)
+    return ''
+  const parts: string[] = []
+  const mainLabel = acc.email?.trim() || acc.name?.trim() || String(acc.id)
+  parts.push(mainLabel)
+
+  if (acc.name && acc.email && acc.name.trim() !== acc.email.trim()) {
+    parts.push(`名称: ${acc.name.trim()}`)
+  }
+  if (acc.notes?.trim()) {
+    parts.push(`备注: ${acc.notes.trim()}`)
+  }
+  if (parts.length > 1) {
+    return parts.join('\n')
+  }
+  return mainLabel
+}
+
+function getAccountTooltipById(accId: string | number): string {
+  return getAccountTooltip(getAccount(accId))
+}
+
+function getDiagnosticStatusLabel(status: DiagnosticItemDetail['status']): string {
+  const key = `accounts.diagnostic.status.${status}`
+  const translated = t(key)
+  return translated === key ? status : translated
+}
+
+function getDiagnosticResultText(item: DiagnosticItemDetail): string {
+  if (item.status === 'failed') {
+    return item.error_message || item.reason || '—'
+  }
+  if (item.predicted_model) {
+    const probability = typeof item.probability === 'number'
+      ? ` (${Math.round(item.probability * 100)}%)`
+      : ''
+    return `${t('accounts.diagnostic.batchModal.resultPrediction', { model: item.predicted_model })}${probability}`
+  }
+  return item.reason || item.error_message || '—'
 }
 
 function statusBadgeClass(status: string) {
@@ -458,9 +541,10 @@ function statusBadgeClass(status: string) {
     case 'degraded':
       return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
     case 'uncertain':
+    case 'failed':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     default:
-      return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
   }
 }
 
@@ -670,10 +754,24 @@ function formatIso(isoStr?: string) {
           </div>
         </div>
 
-        <ZButton size="small" type="default" variant="solid" :loading="savingSchedule" @click="handleSaveScheduleConfig">
-          <Save class="size-3.5" />
-          {{ t('accounts.diagnostic.batchModal.saveScheduleConfig') }}
-        </ZButton>
+        <div class="flex items-center gap-2">
+          <ZButton size="small" type="default" variant="solid" :loading="savingSchedule" @click="handleSaveScheduleConfig">
+            <Save class="size-3.5" />
+            {{ t('accounts.diagnostic.batchModal.saveScheduleConfig') }}
+          </ZButton>
+
+          <ZButton
+            v-if="scheduleConfig.enabled"
+            size="small"
+            type="danger"
+            variant="plain"
+            :loading="savingSchedule"
+            @click="handleStopSchedule"
+          >
+            <Square class="size-3.5" />
+            {{ t('accounts.diagnostic.batchModal.stopScheduleBtn') }}
+          </ZButton>
+        </div>
       </div>
 
       <!-- 右侧：模型选择与目标账号勾选 -->
@@ -742,7 +840,12 @@ function formatIso(isoStr?: string) {
                   :checked="targetAccountIds.has(acc.id)"
                   class="size-3.5 rounded border-cp-border text-cp-primary focus:ring-cp-primary pointer-events-none"
                 >
-                <span class="font-medium text-cp-text-primary truncate">{{ acc.name || acc.id }}</span>
+                <span
+                  class="font-medium text-cp-text-primary truncate"
+                  :title="getAccountTooltip(acc)"
+                >
+                  {{ acc.email || acc.name || acc.id }}
+                </span>
                 <span class="text-[11px] text-cp-text-tertiary">({{ acc.authenticationKind }})</span>
               </div>
               <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ acc.id }}</span>
@@ -805,44 +908,67 @@ function formatIso(isoStr?: string) {
             <strong class="mt-1 block text-2xl font-bold text-cp-text-primary">{{ lastBatchSummary.total }}</strong>
           </div>
         </div>
-
-        <div v-if="lastBatchSummary.degraded > 0" class="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-300">
-          <div class="flex items-center gap-1.5 font-semibold">
-            <AlertCircle class="size-4" />
-            降智账号清单 (ID: {{ lastBatchSummary.degraded_account_ids.join(', ') }})
-          </div>
-        </div>
       </div>
 
       <!-- 当前测试中或本次测试的实时账号明细 -->
-      <div v-if="currentBatchRecords.length > 0" class="flex flex-col gap-2">
+      <div v-if="displayBatchRecords.length > 0" class="flex flex-col gap-2">
         <div class="flex items-center justify-between text-xs text-cp-text-secondary">
           <span class="font-medium">
-            {{ batchRunning ? '实时检测进度清单' : '本次检测账号明细' }} ({{ currentBatchRecords.length }} / {{ batchTotalCount || currentBatchRecords.length }})
+            {{ batchRunning ? '实时检测进度清单' : '本次检测账号明细' }} ({{ displayBatchRecords.length }} / {{ batchTotalCount || displayBatchRecords.length }})
           </span>
         </div>
-        <div class="max-h-64 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50 text-xs">
+        <div class="max-h-96 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface text-xs">
+          <div class="hidden grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(18rem,2fr)] gap-3 border-b border-cp-border bg-cp-surface-secondary/50 px-3 py-2 font-medium text-cp-text-secondary sm:grid">
+            <span>{{ t('accounts.diagnostic.batchModal.resultAccount') }}</span>
+            <span>{{ t('accounts.diagnostic.batchModal.resultNotes') }}</span>
+            <span>{{ t('accounts.diagnostic.batchModal.resultDetails') }}</span>
+          </div>
           <div
-            v-for="rec in currentBatchRecords"
+            v-for="rec in displayBatchRecords"
             :key="rec.accountId"
-            class="flex items-center justify-between px-3 py-2 hover:bg-cp-hover transition"
+            class="grid grid-cols-1 gap-2 border-b border-cp-border/50 px-3 py-3 last:border-b-0 hover:bg-cp-hover transition sm:grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(18rem,2fr)] sm:gap-3"
           >
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="font-medium text-cp-text-primary truncate">
-                {{ getAccountName(rec.accountId) }}
-              </span>
-              <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ rec.accountId }}</span>
+            <div class="min-w-0">
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  class="min-w-0 break-words font-medium text-cp-text-primary"
+                  :title="getAccountTooltipById(rec.accountId)"
+                >
+                  {{ getAccountName(rec.accountId) }}
+                </span>
+                <span
+                  class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium border"
+                  :class="statusBadgeClass(rec.verdict)"
+                >
+                  {{ t(`accounts.diagnostic.verdict.${rec.verdict}`) }}
+                </span>
+              </div>
+              <span class="mt-1 block font-mono text-[10px] text-cp-text-quaternary">ID: {{ rec.accountId }} · {{ new Date(rec.checkedAt).toLocaleTimeString() }}</span>
             </div>
-            <div class="flex items-center gap-2">
-              <span
-                class="rounded px-2 py-0.5 text-[10px] font-medium border"
-                :class="statusBadgeClass(rec.verdict)"
+            <div class="min-w-0 break-words text-cp-text-secondary sm:pt-0.5">
+              <span class="text-[11px] text-cp-text-tertiary sm:hidden">{{ t('accounts.diagnostic.batchModal.resultNotes') }}：</span>
+              {{ getAccountNotes(rec.accountId) }}
+            </div>
+            <div class="min-w-0 divide-y divide-cp-border/50 rounded-md bg-cp-surface-secondary/40 px-2 sm:bg-transparent sm:px-0">
+              <div
+                v-for="item in rec.items"
+                :key="`${rec.accountId}-${item.model}`"
+                class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1.5 first:pt-0 last:pb-0"
               >
-                {{ t(`accounts.diagnostic.verdict.${rec.verdict}`) }}
-              </span>
-              <span class="font-mono text-[10px] text-cp-text-quaternary">
-                {{ new Date(rec.checkedAt).toLocaleTimeString() }}
-              </span>
+                <span class="font-mono text-[11px] text-cp-text-secondary">{{ item.model }}</span>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px] font-medium border"
+                  :class="statusBadgeClass(item.status)"
+                >
+                  {{ getDiagnosticStatusLabel(item.status) }}
+                </span>
+                <span class="min-w-0 break-words text-cp-text-secondary">
+                  {{ getDiagnosticResultText(item) }}
+                </span>
+              </div>
+              <div v-if="rec.items.length === 0" class="py-1.5 text-cp-text-tertiary">
+                —
+              </div>
             </div>
           </div>
         </div>
@@ -881,7 +1007,12 @@ function formatIso(isoStr?: string) {
         >
           <div class="flex flex-col gap-0.5">
             <div class="flex items-center gap-2">
-              <span class="font-semibold text-cp-text-primary">{{ log.account_name || log.account_id }}</span>
+              <span
+                class="font-semibold text-cp-text-primary"
+                :title="getAccountTooltipById(log.account_id)"
+              >
+                {{ getAccountName(log.account_id) || log.account_name || log.account_id }}
+              </span>
               <span
                 class="rounded px-1.5 py-0.2 text-[10px] font-medium"
                 :class="log.verdict === 'normal' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'"

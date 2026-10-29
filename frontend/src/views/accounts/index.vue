@@ -279,6 +279,15 @@ async function handleManualRefresh() {
     loadRecentStats(),
   ])
 }
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value)
+    return ''
+  const [date, ...rest] = value.trim().split(/\s+/)
+  if (rest.length > 0)
+    return `${date}\n${rest.join(' ')}`
+  return date ?? ''
+}
 </script>
 
 <template>
@@ -459,9 +468,23 @@ async function handleManualRefresh() {
             </template>
 
             <template #addedAtDisplay="{ row }">
-              <span class="whitespace-nowrap font-mono text-cp-sm text-cp-text-secondary" :title="row.addedAtDisplay">
-                {{ row.addedAtDisplay }}
-              </span>
+              <div
+                v-if="row.addedAtDisplay"
+                class="whitespace-pre-line! font-mono text-cp-sm tabular-nums text-cp-text-secondary leading-tight"
+                :title="row.addedAtDisplay"
+              >
+                {{ formatDateTime(row.addedAtDisplay) }}
+              </div>
+            </template>
+
+            <template #accessTokenExpiresAtDisplay="{ row }">
+              <div
+                v-if="row.accessTokenExpiresAtDisplay"
+                class="whitespace-pre-line! font-mono text-cp-sm tabular-nums text-cp-text-secondary leading-tight"
+                :title="row.accessTokenExpiresAtDisplay"
+              >
+                {{ formatDateTime(row.accessTokenExpiresAtDisplay) }}
+              </div>
             </template>
 
             <template #actions="{ row }">

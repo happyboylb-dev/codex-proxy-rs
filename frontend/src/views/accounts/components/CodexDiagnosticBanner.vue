@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ZButton } from '@codex-proxy/ui'
-import { AlertCircle, CheckCircle2, Clock, Play, Settings, Sparkles } from '@lucide/vue'
-import { computed } from 'vue'
+import { AlertCircle, AlertTriangle, CheckCircle2, Clock, Play, Settings, Sparkles, Square } from '@lucide/vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCodexDiagnosticStore } from '@/composables/useCodexDiagnosticStore'
+import { notification as ZNotification } from '@/utils/notification'
 
 const emit = defineEmits<{
   openSchedule: []
@@ -20,10 +21,67 @@ const {
   isExecutingScheduledCheck,
   getGlobalCountdown,
   getGlobalNextRunTimeText,
+  stopSchedule,
 } = useCodexDiagnosticStore()
 
 const globalCountdown = computed(() => getGlobalCountdown())
 const nextRunTime = computed(() => getGlobalNextRunTimeText())
+const isStoppingSchedule = ref(false)
+
+async function handleStopSchedule() {
+  if (isStoppingSchedule.value)
+    return
+  isStoppingSchedule.value = true
+  try {
+    await stopSchedule()
+    ZNotification.success({
+      message: t('accounts.diagnostic.banner.stopSuccess'),
+    })
+  }
+  catch (err: any) {
+    ZNotification.error({
+      message: err?.message || '停止定时任务失败',
+    })
+  }
+  finally {
+    isStoppingSchedule.value = false
+  }
+}
+
+const statusVisuals = computed(() => {
+  if (!scheduleConfig.value.enabled) {
+    return {
+      iconWrapper: 'bg-cp-surface-tertiary text-cp-text-tertiary',
+      badge: 'bg-cp-surface-tertiary text-cp-text-quaternary',
+      dot: 'bg-cp-text-quaternary',
+    }
+  }
+
+  // 调度开启时，根据上一轮检测结果展示指示器色彩
+  const summary = lastBatchSummary.value
+  if (summary) {
+    if (summary.degraded > 0) {
+      return {
+        iconWrapper: 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-400',
+        badge: 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300',
+        dot: 'bg-red-500 animate-pulse',
+      }
+    }
+    if (summary.failed > 0 || summary.uncertain > 0) {
+      return {
+        iconWrapper: 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400',
+        badge: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
+        dot: 'bg-amber-500 animate-pulse',
+      }
+    }
+  }
+
+  return {
+    iconWrapper: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400',
+    badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+    dot: 'bg-emerald-500 animate-pulse',
+  }
+})
 
 function formatTime(isoStr?: string) {
   if (!isoStr)
@@ -43,7 +101,7 @@ function formatTime(isoStr?: string) {
         <div class="flex items-center gap-2">
           <span
             class="flex size-7 shrink-0 items-center justify-center rounded-lg"
-            :class="scheduleConfig.enabled ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-cp-surface-tertiary text-cp-text-tertiary'"
+            :class="statusVisuals.iconWrapper"
           >
             <Sparkles class="size-4" />
           </span>
@@ -54,13 +112,11 @@ function formatTime(isoStr?: string) {
               </span>
               <span
                 class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                :class="scheduleConfig.enabled
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  : 'bg-cp-surface-tertiary text-cp-text-quaternary'"
+                :class="statusVisuals.badge"
               >
                 <span
                   class="size-1.5 rounded-full"
-                  :class="scheduleConfig.enabled ? 'bg-emerald-500 animate-pulse' : 'bg-cp-text-quaternary'"
+                  :class="statusVisuals.dot"
                 />
                 {{ scheduleConfig.enabled ? t('accounts.diagnostic.banner.enabled') : t('accounts.diagnostic.banner.disabled') }}
               </span>
@@ -85,7 +141,7 @@ function formatTime(isoStr?: string) {
         <button
           v-if="lastBatchSummary"
           type="button"
-          class="flex items-center gap-2 rounded-lg border border-cp-border bg-cp-surface-secondary/50 px-2.5 py-1 text-xs transition hover:bg-cp-hover focus:outline-none"
+          class="flex items-center gap-1.5 rounded-lg border border-cp-border bg-cp-surface-secondary/50 px-2.5 py-1 text-xs transition hover:bg-cp-hover focus:outline-none"
           @click="emit('openResults')"
         >
           <span class="text-cp-text-secondary font-medium">
@@ -95,18 +151,40 @@ function formatTime(isoStr?: string) {
             </span>:
           </span>
 
-          <span v-if="lastBatchSummary.degraded > 0" class="flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
-            <AlertCircle class="size-3.5" />
+          <AlertCircle
+            v-if="lastBatchSummary.degraded > 0"
+            class="size-3.5 text-red-600 dark:text-red-400 shrink-0"
+          />
+          <AlertTriangle
+            v-else-if="lastBatchSummary.uncertain > 0 || lastBatchSummary.failed > 0"
+            class="size-3.5 text-amber-600 dark:text-amber-400 shrink-0"
+          />
+          <CheckCircle2
+            v-else
+            class="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+          />
+
+          <span
+            v-if="lastBatchSummary.degraded > 0"
+            class="font-semibold text-red-600 dark:text-red-400"
+          >
             {{ t('accounts.diagnostic.banner.summaryDegraded', { count: lastBatchSummary.degraded }) }}
           </span>
 
-          <span v-else class="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 class="size-3.5" />
+          <span
+            v-if="lastBatchSummary.normal > 0"
+            class="font-medium text-emerald-600 dark:text-emerald-400"
+          >
+            <template v-if="lastBatchSummary.degraded > 0">· </template>
             {{ t('accounts.diagnostic.banner.summaryNormal', { count: lastBatchSummary.normal }) }}
           </span>
 
-          <span v-if="lastBatchSummary.uncertain > 0 || lastBatchSummary.failed > 0" class="text-amber-600 dark:text-amber-400 font-medium">
-            · {{ t('accounts.diagnostic.banner.summaryAbnormal', { count: lastBatchSummary.uncertain + lastBatchSummary.failed }) }}
+          <span
+            v-if="lastBatchSummary.uncertain > 0 || lastBatchSummary.failed > 0"
+            class="font-medium text-amber-600 dark:text-amber-400"
+          >
+            <template v-if="lastBatchSummary.degraded > 0 || lastBatchSummary.normal > 0">· </template>
+            {{ t('accounts.diagnostic.banner.summaryAbnormal', { count: lastBatchSummary.uncertain + lastBatchSummary.failed }) }}
           </span>
         </button>
 
@@ -124,6 +202,18 @@ function formatTime(isoStr?: string) {
 
       <!-- 右侧：操作按钮 -->
       <div class="flex items-center gap-2 self-end lg:self-center">
+        <ZButton
+          v-if="scheduleConfig.enabled"
+          size="small"
+          type="danger"
+          variant="plain"
+          :loading="isStoppingSchedule"
+          @click="handleStopSchedule"
+        >
+          <Square class="size-3.5" />
+          {{ t('accounts.diagnostic.banner.stopSchedule') }}
+        </ZButton>
+
         <ZButton size="small" type="default" variant="solid" @click="emit('runAll')">
           <Play class="size-3.5 text-cp-primary" />
           {{ t('accounts.diagnostic.banner.runNow') }}

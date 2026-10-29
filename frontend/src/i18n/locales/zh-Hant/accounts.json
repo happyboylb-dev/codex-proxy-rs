@@ -676,6 +676,8 @@
         "summaryAbnormal": "{count} 個異常",
         "configure": "調度設置",
         "runNow": "立即全量檢測",
+        "stopSchedule": "停止定時",
+        "stopSuccess": "定時檢測任務已停止",
         "switchLogs": "流轉記錄",
         "switchLogsCount": "流轉記錄 ({count})"
       },
@@ -763,7 +765,11 @@
         "colFromGroup": "原分組",
         "colToGroup": "目標分組",
         "colVerdict": "判定結果",
-        "colTime": "流轉時間"
+        "colTime": "流轉時間",
+        "resultAccount": "賬號名",
+        "resultNotes": "備註",
+        "resultDetails": "檢測結果",
+        "resultPrediction": "預測 {model}"
       }
     },
     "recentStats": {

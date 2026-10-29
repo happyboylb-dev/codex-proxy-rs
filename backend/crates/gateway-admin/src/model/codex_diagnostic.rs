@@ -7,7 +7,8 @@ use std::{
     str::FromStr,
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone as _, Utc};
+use chrono_tz::Tz;
 use cron::Schedule;
 use serde::{Deserialize, Serialize};
 
@@ -307,6 +308,7 @@ pub struct CodexDiagnosticScheduleState {
 pub fn compute_codex_diagnostic_next_run(
     cron_expr: &str,
     from: DateTime<Utc>,
+    timezone: Tz,
 ) -> Result<DateTime<Utc>, String> {
     let trimmed = cron_expr.trim();
     let effective = if trimmed.is_empty() {
@@ -317,8 +319,16 @@ pub fn compute_codex_diagnostic_next_run(
     // 补齐秒字段支持标准 5 段格式
     let expression = format!("0 {effective}");
     let schedule = Schedule::from_str(&expression).map_err(|e| format!("Cron 解析失败: {e}"))?;
+
+    let local = from.with_timezone(&timezone).naive_local().and_utc();
     schedule
-        .after(&from)
-        .next()
+        .after(&local)
+        .find_map(|firing| {
+            let instant = timezone
+                .from_local_datetime(&firing.naive_utc())
+                .earliest()?
+                .to_utc();
+            (instant > from).then_some(instant)
+        })
         .ok_or_else(|| "无法根据 Cron 表达式推算下次执行时间".to_owned())
 }
