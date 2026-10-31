@@ -23,7 +23,7 @@ export function useAccountsQuery() {
   })
 
   const query = usePagedQuery({
-    initialPageSize: 20,
+    initialPageSize: 50,
     load: ({ page, pageSize }, options) =>
       getAccounts({
         page,
