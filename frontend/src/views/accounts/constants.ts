@@ -83,7 +83,8 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     key: 'accountBenefits',
     label: t('accounts.fields.accountBenefits'),
     kind: 'custom',
-    size: 'xl',
+    width: 360,
+    fixedWidth: true,
   },
   {
     key: 'usage',
