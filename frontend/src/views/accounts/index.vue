@@ -453,6 +453,17 @@ function formatDateTime(value: string | null | undefined): string {
               </div>
             </template>
 
+            <template #accountBenefits="{ row }">
+              <div class="min-w-0 whitespace-pre-line text-center text-cp-sm leading-tight text-cp-text-secondary">
+                <div>
+                  {{ row.resetCredits ? t('accounts.fields.resetCards', { count: row.resetCredits.availableCount, expiresAt: row.resetCredits.expiresAtDisplay || t('common.values.unknown') }) : t('accounts.fields.resetCardsUnavailable') }}
+                </div>
+                <div>
+                  {{ row.subscription ? t('accounts.fields.subscriptionEndsIn', { expiresAt: row.subscription.expiresAtDisplay, days: row.subscription.daysRemaining }) : t('accounts.fields.subscriptionUnavailable') }}
+                </div>
+              </div>
+            </template>
+
             <template #usage="{ row }">
               <AccountQuotaSummaryCell :account="row" @show-concurrency="openConcurrency(row)" />
             </template>

@@ -24,6 +24,8 @@ export interface AccountQuotaWindow {
   windowLabelDisplay: string
   usedPercent: number | null
   usedPercentDisplay: string
+  estimatedTotalUsd: number | null
+  estimatedTotalUsdDisplay: string
   limitReached: boolean
   localUsage?: unknown
   resetAt?: string | null
@@ -177,6 +179,20 @@ export interface Account {
   quota: AccountQuota
   usage: AccountUsage
   groups: AccountGroupRef[]
+  subscription: AccountSubscriptionSummary | null
+  resetCredits: AccountResetCreditsSummary | null
+}
+
+export interface AccountSubscriptionSummary {
+  expiresAt: string
+  expiresAtDisplay: string
+  daysRemaining: number
+}
+
+export interface AccountResetCreditsSummary {
+  availableCount: number
+  expiresAt: string | null
+  expiresAtDisplay: string | null
 }
 
 export interface AccountCapabilities {

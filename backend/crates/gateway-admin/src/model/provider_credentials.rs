@@ -805,6 +805,31 @@ pub struct ProviderQuotaWindow {
     pub provider_data: Option<ProviderDocument>,
 }
 
+impl ProviderQuotaWindow {
+    /// 按本窗口已记录的美元费用与上游使用比例折算整周期金额
+    #[must_use]
+    pub fn estimated_total_usd(&self) -> Option<f64> {
+        if self.local_usage_attribution != QuotaLocalUsageAttribution::AccountWide
+            || self.reset_at.is_none()
+            || self.window_seconds.is_none_or(|seconds| seconds == 0)
+        {
+            return None;
+        }
+        let percent = self
+            .used_percent
+            .filter(|value| value.is_finite() && *value > 0.0)?;
+        let cost = self
+            .local_usage
+            .as_ref()?
+            .costs
+            .iter()
+            .find(|cost| cost.currency.eq_ignore_ascii_case("USD"))?;
+        let usd = cost.amount.as_str().parse::<f64>().ok()?;
+        let estimate = usd / (percent / 100.0);
+        estimate.is_finite().then_some(estimate)
+    }
+}
+
 /// 账号用量统计周期，按周优先、月次之选择；短期限流窗口不参与统计面板
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccountUsagePeriod {
@@ -1255,6 +1280,10 @@ pub struct AccountDirectoryItem {
     pub projection: gateway_core::account::AccountStatusProjection,
     pub usage: Option<super::accounts::AccountUsage>,
     pub quota: ProviderQuota,
+    /// 当前 Provider 订阅周期的安全展示事实
+    pub subscription: Option<ProviderSubscription>,
+    /// 当前 Provider 可用重置卡的安全展示事实
+    pub reset_credits: Option<ProviderResetCredits>,
 }
 
 /// 统一账号目录页

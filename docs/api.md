@@ -891,6 +891,11 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 账号列表的 `search` 仅按字面量包含匹配名称和邮箱，不区分大小写；`%`、`_` 和 `\` 按普通字符处理
 
+支持订阅或主动重置卡的账号会在列表和详情视图返回 `subscription` 与 `resetCredits` 安全摘要。
+`subscription` 包含 `expiresAt`、部署时区下的 `expiresAtDisplay` 和按查询时刻计算的 `daysRemaining`；
+`resetCredits` 包含上游返回的 `availableCount`，以及当前卡片中最早的 `expiresAt` 和 `expiresAtDisplay`。
+Provider 不支持能力、上游查询失败或没有对应数据时，摘要为 `null`；列表查询不会因单个账号的辅助查询失败而失败
+
 账号视图的 `capacity` 返回查询时的普通并发容量：`usedSlots` 不含独立审批池和排队请求，
 读取运行态失败时为 `null`；`totalSlots` 是应用账号独立配置或全局默认值后的上限，`null` 表示不限。
 该上限不代表上游实际允许的并发数
@@ -1312,6 +1317,11 @@ OAuth start 使用：
   （周/月额度窗口），不回退到 5 小时、日窗口或历史累计。
   金额原值保持完整精度，USD 展示值
   小于 1 美元时最多保留四位小数，其余保留两位
+
+账号视图的 `quota.windows[]` 返回 `estimatedTotalUsd` 和 `estimatedTotalUsdDisplay`，按各窗口内已记录的 USD 费用除以 `usedPercent / 100` 折算整周期金额
+费用复用 `[resetAt - windowSeconds, resetAt)` 内的账号用量，5 小时与 7 天窗口独立计算，不使用账号列表的周/月汇总代替
+无法归属到账号、窗口边界不完整、使用率不大于零或没有已知 USD 费用时，原值为 `null`，展示为 `—`，已知零费用仍可估算为零
+该值不使用下述历史增量采样或最低进度门槛，站外消耗及费用记录缺失可能使预估偏低，不代表订阅价格或上游账单
 
 ### 周/月额度预测
 

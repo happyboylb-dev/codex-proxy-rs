@@ -73,6 +73,8 @@ pub(super) fn account_view(
         usage,
         quota,
         protection_rules,
+        subscription,
+        reset_credits,
     } = item;
     let status = projection.status.as_str().to_owned();
     let cooldown = projection.cooldown;
@@ -142,6 +144,23 @@ pub(super) fn account_view(
         updated_at_display: time.datetime(&account.updated_at),
         quota,
         usage,
+        subscription: subscription.map(|value| AccountSubscriptionSummaryView {
+            expires_at: value.expires_at.to_rfc3339(),
+            expires_at_display: time.datetime(&value.expires_at),
+            days_remaining: (value.expires_at - time.now()).num_days(),
+        }),
+        reset_credits: reset_credits.map(|value| {
+            let expires_at = value
+                .credits
+                .iter()
+                .filter_map(|credit| credit.expires_at)
+                .min();
+            AccountResetCreditsSummaryView {
+                available_count: value.available_count,
+                expires_at: expires_at.map(|value| value.to_rfc3339()),
+                expires_at_display: expires_at.map(|value| time.datetime(&value)),
+            }
+        }),
     }
 }
 
@@ -270,6 +289,7 @@ pub(crate) fn quota_window_view(
     window: ProviderQuotaWindow,
     time: crate::time::TimePresenter,
 ) -> AccountQuotaWindowView {
+    let estimated_total_usd = window.estimated_total_usd();
     let ProviderQuotaWindow {
         key,
         group,
@@ -300,6 +320,8 @@ pub(crate) fn quota_window_view(
         used_percent,
         used_percent_display: used_percent
             .map_or_else(|| "—".to_owned(), |value| format!("{value:.1}%")),
+        estimated_total_usd,
+        estimated_total_usd_display: forecast_usd_display(estimated_total_usd),
         limit_reached,
         local_usage: local_usage
             .as_ref()

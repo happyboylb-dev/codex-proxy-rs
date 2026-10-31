@@ -43,7 +43,7 @@ const recentMinutes = defineModel<number>('recentMinutes', { default: 3 })
 const groupOptions = computed(() => [
   {
     label: t('accounts.filters.allGroups'),
-    value: 'all',
+    value: '',
   },
   {
     label: t('accounts.filters.ungrouped'),

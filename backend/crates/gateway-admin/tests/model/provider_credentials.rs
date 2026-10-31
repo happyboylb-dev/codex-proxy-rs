@@ -84,6 +84,53 @@ fn selected_usage_window(quota: &ProviderQuota) -> Option<(&str, AccountUsagePer
         .map(|(window, period)| (window.key.as_str(), period))
 }
 
+#[test]
+fn window_amount_estimate_uses_its_own_cost_and_usage_ratio() {
+    for (seconds, percent, cost, expected) in [
+        (18_000, 3.0, "3", 100.0),
+        (604_800, 20.0, "50", 250.0),
+        (18_000, 0.5, "0.125", 25.0),
+        (604_800, 100.0, "42", 42.0),
+        (18_000, 3.0, "0", 0.0),
+    ] {
+        let mut window = usage_window("quota", "shortTerm", seconds);
+        window.used_percent = Some(percent);
+        window.local_usage.as_mut().unwrap().costs =
+            vec![gateway_admin::model::observability::CurrencyCost {
+                currency: "USD".to_owned(),
+                amount: cost.parse().unwrap(),
+            }];
+        assert_eq!(window.estimated_total_usd(), Some(expected));
+    }
+}
+
+#[test]
+fn window_amount_estimate_preserves_unknown_cost_ratio_and_attribution() {
+    let mut window = usage_window("quota", "shortTerm", 18_000);
+    assert_eq!(window.estimated_total_usd(), None);
+    window.local_usage.as_mut().unwrap().costs =
+        vec![gateway_admin::model::observability::CurrencyCost {
+            currency: "USD".to_owned(),
+            amount: "3".parse().unwrap(),
+        }];
+    for percent in [
+        None,
+        Some(0.0),
+        Some(-1.0),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+    ] {
+        window.used_percent = percent;
+        assert_eq!(window.estimated_total_usd(), None);
+    }
+    window.used_percent = Some(3.0);
+    window.local_usage_attribution = QuotaLocalUsageAttribution::Unavailable;
+    assert_eq!(window.estimated_total_usd(), None);
+    window.local_usage_attribution = QuotaLocalUsageAttribution::AccountWide;
+    window.reset_at = None;
+    assert_eq!(window.estimated_total_usd(), None);
+}
+
 fn usage_quota(windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
     ProviderQuota {
         credits: None,

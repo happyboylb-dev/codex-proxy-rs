@@ -2709,7 +2709,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
             role: None,
             local_usage_attribution: QuotaLocalUsageAttribution::AccountWide,
             window_seconds: Some(5 * 60 * 60),
-            used_percent: Some(97.0),
+            used_percent: Some(3.0),
             reset_at: Some(reset_at),
             limit_reached: false,
             local_usage: None,
@@ -2719,10 +2719,15 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
         provider_data: None,
     });
     let store = FakeAccountStore::new("openai", events());
+    let mut local_usage = quota_local_usage("acct_test", 4_330_000);
+    local_usage.costs = vec![gateway_admin::model::accounts::AccountCost {
+        currency: "USD".to_owned(),
+        amount: "3".parse().unwrap(),
+    }];
     store.set_quota_window_usage(vec![AccountUsageWindowResult {
         account_id: "acct_test".to_owned(),
         key: "primary".to_owned(),
-        usage: quota_local_usage("acct_test", 4_330_000),
+        usage: local_usage,
     }]);
 
     let page = accounts_service(provider, store.clone())
@@ -2746,6 +2751,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
         .as_ref()
         .expect("quota window local usage");
     assert_eq!(usage.total_tokens, Some(4_330_000));
+    assert_eq!(item.quota.windows[0].estimated_total_usd(), Some(100.0));
     // 短期额度条保留自己的本地用量，但不作为周/月统计面板的回退
     assert!(item.usage.is_none());
 

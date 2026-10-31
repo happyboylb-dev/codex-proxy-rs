@@ -40,7 +40,7 @@
       "localTokens": "本地累計總 Token",
       "unavailableHelp": "上游額度未提供，綠色條不表示剩餘額度",
       "totalTokensFor": "{windowLabelDisplay}總 Token",
-      "usageRateHelp": "5小時和7天額度的當前使用比例",
+      "usageRateHelp": "使用率後為預估週期金額，按本週期已記錄美元費用 ÷ 使用比例計算，費用缺失可能使預估偏低",
       "usageRate": "使用率",
       "usageRateWindows": {
         "fiveHour": "5h",
@@ -608,6 +608,11 @@
       "accountUnavailable": "賬號不可用或已被封禁",
       "count": "賬號數",
       "resetRemaining": "重置剩餘時間",
+      "accountBenefits": "訂閱與重置卡",
+      "resetCards": "重置卡 {count} 張 · 到期 {expiresAt}",
+      "resetCardsUnavailable": "重置卡 —",
+      "subscriptionEndsIn": "訂閱至 {expiresAt} · 剩餘 {days} 天",
+      "subscriptionUnavailable": "訂閱 —",
       "recentStats": "近{minutes}分鐘統計"
     },
     "page": {

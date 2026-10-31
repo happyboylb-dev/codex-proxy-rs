@@ -40,7 +40,7 @@
       "localTokens": "Locally accumulated tokens",
       "unavailableHelp": "Upstream quota is unavailable, the green bar does not represent remaining quota",
       "totalTokensFor": "Total tokens for {windowLabelDisplay}",
-      "usageRateHelp": "Current usage percentages for the 5h and 7d quotas",
+      "usageRateHelp": "Estimated cycle amount follows usage: recorded USD cost in this cycle ÷ usage ratio, missing costs may lower the estimate",
       "usageRate": "Usage rate",
       "usageRateWindows": {
         "fiveHour": "5h",
@@ -608,6 +608,11 @@
       "accountUnavailable": "Account is unavailable or has been banned",
       "count": "Accounts",
       "resetRemaining": "Reset remaining",
+      "accountBenefits": "Subscription & reset cards",
+      "resetCards": "Reset cards {count} · expires {expiresAt}",
+      "resetCardsUnavailable": "Reset cards —",
+      "subscriptionEndsIn": "Subscription ends {expiresAt} · {days} days left",
+      "subscriptionUnavailable": "Subscription —",
       "recentStats": "Last {minutes}m Stats"
     },
     "page": {

@@ -15,7 +15,7 @@ import {
   Square,
   Trash2,
 } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getAccountModels, refreshAccountModels, runCodexDiagnostic } from '@/api'
 import { useCodexDiagnosticStore } from '@/composables/useCodexDiagnosticStore'
@@ -31,6 +31,7 @@ const props = defineProps<{
 }>()
 
 const open = defineModel<boolean>({ default: false })
+const accountSelectionId = useId()
 
 const { t } = useI18n({ useScope: 'global' })
 const {
@@ -483,9 +484,13 @@ function getAccount(accId: string | number) {
   return props.accounts.find(a => String(a.id) === String(accId))
 }
 
-function getAccountName(accId: string | number): string {
+function getAccountLabel(accId: string | number, fallback?: string): string {
   const found = getAccount(accId)
-  return found?.email?.trim() || found?.name?.trim() || `账号 #${accId}`
+  return found?.email?.trim() || found?.name?.trim() || fallback?.trim() || '—'
+}
+
+function getAccountName(accId: string | number): string {
+  return getAccount(accId)?.name?.trim() || '—'
 }
 
 function getAccountNotes(accId: string | number): string {
@@ -828,28 +833,34 @@ function formatIso(isoStr?: string) {
           </div>
 
           <div class="max-h-52 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50">
-            <div
+            <label
               v-for="acc in eligibleAccounts"
               :key="acc.id"
-              class="flex items-center justify-between px-3 py-2 text-xs hover:bg-cp-hover transition cursor-pointer"
-              @click="toggleAccount(acc.id)"
+              :for="`${accountSelectionId}-${acc.id}`"
+              class="flex items-start gap-2 px-3 py-2 text-xs hover:bg-cp-hover transition cursor-pointer"
             >
-              <div class="flex items-center gap-2 min-w-0">
-                <input
-                  type="checkbox"
-                  :checked="targetAccountIds.has(acc.id)"
-                  class="size-3.5 rounded border-cp-border text-cp-primary focus:ring-cp-primary pointer-events-none"
-                >
-                <span
-                  class="font-medium text-cp-text-primary truncate"
-                  :title="getAccountTooltip(acc)"
-                >
-                  {{ acc.email || acc.name || acc.id }}
+              <input
+                :id="`${accountSelectionId}-${acc.id}`"
+                type="checkbox"
+                :checked="targetAccountIds.has(acc.id)"
+                class="mt-0.5 size-3.5 shrink-0 rounded border-cp-border text-cp-primary focus:ring-cp-primary"
+                @change="toggleAccount(acc.id)"
+              >
+              <span class="grid min-w-0 flex-1 gap-1 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] sm:gap-3">
+                <span class="min-w-0 break-words text-cp-text" :title="acc.email?.trim()">
+                  {{ acc.email?.trim() || '—' }}
                 </span>
-                <span class="text-[11px] text-cp-text-tertiary">({{ acc.authenticationKind }})</span>
-              </div>
-              <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ acc.id }}</span>
-            </div>
+                <span class="min-w-0 break-words font-bold text-cp-text" :title="acc.name?.trim()">
+                  {{ acc.name?.trim() || '—' }}
+                </span>
+                <span
+                  class="min-w-0 whitespace-pre-line break-words text-cp-text-secondary"
+                  :title="acc.notes?.trim()"
+                >
+                  {{ acc.notes?.trim() || '—' }}
+                </span>
+              </span>
+            </label>
           </div>
         </div>
       </div>
@@ -934,7 +945,7 @@ function formatIso(isoStr?: string) {
                   class="min-w-0 break-words font-medium text-cp-text-primary"
                   :title="getAccountTooltipById(rec.accountId)"
                 >
-                  {{ getAccountName(rec.accountId) }}
+                  {{ getAccountLabel(rec.accountId) }}
                 </span>
                 <span
                   class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium border"
@@ -943,7 +954,10 @@ function formatIso(isoStr?: string) {
                   {{ t(`accounts.diagnostic.verdict.${rec.verdict}`) }}
                 </span>
               </div>
-              <span class="mt-1 block font-mono text-[10px] text-cp-text-quaternary">ID: {{ rec.accountId }} · {{ new Date(rec.checkedAt).toLocaleTimeString() }}</span>
+              <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 text-[11px]">
+                <span class="min-w-0 break-words font-bold text-cp-text">{{ getAccountName(rec.accountId) }}</span>
+                <span class="font-mono text-cp-text-quaternary">· {{ new Date(rec.checkedAt).toLocaleTimeString() }}</span>
+              </div>
             </div>
             <div class="min-w-0 break-words text-cp-text-secondary sm:pt-0.5">
               <span class="text-[11px] text-cp-text-tertiary sm:hidden">{{ t('accounts.diagnostic.batchModal.resultNotes') }}：</span>
@@ -1003,15 +1017,15 @@ function formatIso(isoStr?: string) {
         <div
           v-for="log in switchLogs"
           :key="log.id"
-          class="flex items-center justify-between px-3 py-2.5 hover:bg-cp-hover transition"
+          class="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-cp-hover transition"
         >
-          <div class="flex flex-col gap-0.5">
-            <div class="flex items-center gap-2">
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
               <span
-                class="font-semibold text-cp-text-primary"
+                class="min-w-0 break-words font-semibold text-cp-text"
                 :title="getAccountTooltipById(log.account_id)"
               >
-                {{ getAccountName(log.account_id) || log.account_name || log.account_id }}
+                {{ getAccountLabel(log.account_id, log.account_name) }}（{{ getAccountName(log.account_id) }}）
               </span>
               <span
                 class="rounded px-1.5 py-0.2 text-[10px] font-medium"

@@ -119,6 +119,9 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
             >
               {{ entry.window.usedPercentDisplay }}
             </strong>
+            <span class="font-mono tabular-nums text-cp-text-secondary">
+              {{ entry.window.estimatedTotalUsdDisplay }}
+            </span>
           </span>
         </span>
       </div>
