@@ -1,0 +1,2 @@
+# 迁移按原始字节保存，避免检出时改变已部署数据库的校验值
+backend/migrations/*.sql -text
