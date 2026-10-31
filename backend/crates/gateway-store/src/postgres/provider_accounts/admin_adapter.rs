@@ -404,27 +404,35 @@ impl AccountStore for PgAdminAccountStore {
             .collect())
     }
 
-    async fn load_account_lifetime_costs(
+    async fn load_account_retained_costs(
         &self,
         account_ids: &[String],
     ) -> AdminStoreResult<BTreeMap<String, String>> {
         if account_ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let rows = sqlx::query(
-            "select provider_account_ref, total_usd::text as total_usd
-               from provider_account_usage_totals
-              where provider_account_ref = any($1::text[])",
-        )
-        .bind(account_ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| {
-            admin_store_error(
-                ENTITY,
-                postgres_unavailable("load account lifetime costs", source),
-            )
-        })?;
+        let rows = self
+            .query_budget
+            .run(&self.pool, "load account retained costs", |mut connection| async move {
+                sqlx::query(
+                    "select request.provider_account_ref, sum(request.cost_amount)::text as total_usd
+                       from model_requests request
+                       cross join runtime_settings settings
+                      where settings.id = 1
+                        and request.provider_account_ref = any($1::text[])
+                        and request.outcome <> 'running'
+                        and request.cost_currency = 'USD'
+                        and request.cost_amount is not null
+                        and request.completed_at >= now() - (settings.usage_retention_days * interval '1 day')
+                      group by request.provider_account_ref",
+                )
+                .bind(account_ids)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|source| postgres_unavailable("load account retained costs", source))
+            })
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))?;
         rows.into_iter()
             .map(|row| {
                 Ok((
@@ -436,7 +444,7 @@ impl AccountStore for PgAdminAccountStore {
             .map_err(|source| {
                 admin_store_error(
                     ENTITY,
-                    postgres_unavailable("decode account lifetime costs", source),
+                    postgres_unavailable("decode account retained costs", source),
                 )
             })
     }

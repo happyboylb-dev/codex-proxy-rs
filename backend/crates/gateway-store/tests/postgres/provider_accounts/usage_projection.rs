@@ -4,6 +4,69 @@ use super::super::drain_analytics;
 use super::*;
 
 #[tokio::test]
+async fn retained_cost_follows_log_window_settings_and_deletions() {
+    let Some(database) = TestDatabase::create("account_retained_cost").await else {
+        return;
+    };
+    let now = Utc::now();
+    for (id, account_id, days, cost) in [
+        ("req_recent", "acct_cost", 1, "1.25"),
+        ("req_old", "acct_cost", 4, "9"),
+        ("req_unknown", "acct_cost", 1, "0"),
+        ("req_other", "acct_other", 1, "50"),
+    ] {
+        seed_model_request(
+            &database.pool,
+            ModelRequestSeed {
+                request_id: id,
+                account_id,
+                provider_kind: "openai",
+                model: "cost-model",
+                total_tokens: 10,
+                cost_amount: cost,
+                started_at: now - TimeDelta::days(days),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query("update model_requests set cost_source='unavailable',cost_amount=null,cost_currency=null where id='req_unknown'")
+        .execute(&database.pool).await.unwrap();
+    let store = admin_account_store(&database.pool);
+    let ids = ["acct_cost".to_owned()];
+    for (days, expected) in [(3, "1.2500000000"), (5, "10.2500000000")] {
+        sqlx::query("update runtime_settings set usage_retention_days=$1 where id=1")
+            .bind(days)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.load_account_retained_costs(&ids).await.unwrap(),
+            BTreeMap::from([("acct_cost".to_owned(), expected.to_owned())])
+        );
+    }
+    sqlx::query("delete from model_requests where provider_account_ref='acct_cost'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .load_account_retained_costs(&ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .load_account_retained_costs(&[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_waiting_for_worker() {
     let Some(database) = TestDatabase::create("account_window_source_reconciliation").await else {
         return;

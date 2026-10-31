@@ -586,7 +586,7 @@
       "subscriptionAndResetCredits": "Subscription & reset credits",
       "resetCreditsSummary": "Reset credits: {count} · expires {expiresAt}",
       "subscriptionSummary": "Subscription ends {expiresAt} · {days} days left",
-      "lifetimeCostSummary": "Total cost {amount}",
+      "retainedCostSummary": "Retained cost {amount}",
       "accountGrouping": "Groups",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",

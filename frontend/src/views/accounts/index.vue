@@ -342,8 +342,8 @@ const {
                   }) }}
                 </span>
                 <span class="truncate">
-                  {{ t('accounts.fields.lifetimeCostSummary', {
-                    amount: row.lifetimeCostUsdDisplay || '—',
+                  {{ t('accounts.fields.retainedCostSummary', {
+                    amount: row.retainedCostUsdDisplay || '—',
                   }) }}
                 </span>
               </div>

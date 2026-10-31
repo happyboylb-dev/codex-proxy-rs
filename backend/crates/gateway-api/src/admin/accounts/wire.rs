@@ -305,8 +305,8 @@ pub struct AccountView {
     pub updated_at_display: String,
     pub quota: AccountQuotaView,
     pub usage: AccountUsageView,
-    pub lifetime_cost_usd: Option<String>,
-    pub lifetime_cost_usd_display: String,
+    pub retained_cost_usd: Option<String>,
+    pub retained_cost_usd_display: String,
     pub subscription: Option<AccountSubscriptionSummaryView>,
     pub reset_credits: Option<AccountResetCreditsSummaryView>,
 }

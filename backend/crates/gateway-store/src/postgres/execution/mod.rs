@@ -662,21 +662,9 @@ impl ModelRequestRepository for PgExecutionStore {
                    'continuation', coalesce(request_observation_json -> 'continuation', '{}'::jsonb)
                      || ($31::jsonb -> 'continuation'))
              where id = $1 and outcome = 'running'
-             returning id, provider_account_ref, client_api_key_ref, continuation_affinity_hash,
+             returning id, client_api_key_ref, continuation_affinity_hash,
                        continuation_requested, provider_kind, upstream_transport,
                        outcome, started_at, completed_at
-           ), account_usage_total as (
-             insert into provider_account_usage_totals (provider_account_ref, total_usd)
-             select account.id, $22::numeric
-               from finalized current
-               join provider_accounts account on account.id = current.provider_account_ref
-              where current.provider_account_ref is not null
-                and $23 = 'USD'
-                and $22::numeric is not null
-             on conflict (provider_account_ref) do update
-               set total_usd = provider_account_usage_totals.total_usd + excluded.total_usd,
-                   updated_at = now()
-             returning provider_account_ref
            ), recovery_target as (
              select prior.id
              from model_requests prior
@@ -748,7 +736,6 @@ impl ModelRequestRepository for PgExecutionStore {
              returning prior.id
            )
            select (select count(*) from finalized)::bigint
-                + (select count(*) * 0 from account_usage_total)::bigint
                 + (select count(*) * 0 from recovery_update)::bigint
                 + (select count(*) * 0 from session_transport_recovery_update)::bigint",
         )

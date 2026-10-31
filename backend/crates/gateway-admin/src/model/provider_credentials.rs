@@ -1253,8 +1253,8 @@ pub struct AccountDirectoryItem {
     pub plan_type_display: Option<String>,
     pub projection: gateway_core::account::AccountStatusProjection,
     pub usage: Option<super::accounts::AccountUsage>,
-    /// 独立于请求历史保留的累计 USD 费用
-    pub lifetime_cost_usd: Option<String>,
+    /// 请求日志保留期内的已知 USD 费用
+    pub retained_cost_usd: Option<String>,
     pub quota: ProviderQuota,
     /// 当前 Provider 订阅周期的安全展示事实
     pub subscription: Option<ProviderSubscription>,

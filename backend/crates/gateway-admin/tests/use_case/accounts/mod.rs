@@ -802,7 +802,7 @@ impl AccountStore for FakeAccountStore {
         Ok(account.map(Self::page_item))
     }
 
-    async fn load_account_lifetime_costs(
+    async fn load_account_retained_costs(
         &self,
         _account_ids: &[String],
     ) -> AdminStoreResult<std::collections::BTreeMap<String, String>> {

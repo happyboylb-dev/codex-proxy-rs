@@ -586,7 +586,7 @@
       "subscriptionAndResetCredits": "订阅与重置卡",
       "resetCreditsSummary": "重置卡 {count} 张 · 到期 {expiresAt}",
       "subscriptionSummary": "订阅至 {expiresAt} · 剩余 {days} 天",
-      "lifetimeCostSummary": "累计费用 {amount}",
+      "retainedCostSummary": "保留期费用 {amount}",
       "accountGrouping": "分组",
       "lastUsed": "最后使用",
       "tokenExpires": "令牌过期",
