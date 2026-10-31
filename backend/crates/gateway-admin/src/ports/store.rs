@@ -138,6 +138,12 @@ pub trait AccountStore:
         account_ids: &[String],
     ) -> AdminStoreResult<Vec<AccountUsage>>;
 
+    /// 读取不受请求历史保留影响的账号累计 USD 费用
+    async fn load_account_lifetime_costs(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<BTreeMap<String, String>>;
+
     async fn load_account_usage_by_windows(
         &self,
         windows: &[AccountUsageWindowQuery],

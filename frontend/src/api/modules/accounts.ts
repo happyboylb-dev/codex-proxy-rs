@@ -168,6 +168,8 @@ export interface Account {
   updatedAtDisplay: string
   quota: AccountQuota
   usage: AccountUsage
+  lifetimeCostUsd: string | null
+  lifetimeCostUsdDisplay: string
   subscription: AccountSubscriptionSummary | null
   resetCredits: AccountResetCreditsSummary | null
   groups: AccountGroupRef[]

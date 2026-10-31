@@ -341,6 +341,11 @@ const {
                     days: row.subscription?.daysRemaining ?? '—',
                   }) }}
                 </span>
+                <span class="truncate">
+                  {{ t('accounts.fields.lifetimeCostSummary', {
+                    amount: row.lifetimeCostUsdDisplay || '—',
+                  }) }}
+                </span>
               </div>
             </template>
 

@@ -473,6 +473,12 @@ impl DefaultAccountsService {
                     .usage_window()
                     .and_then(|(window, _)| window.local_usage.clone())
             });
+        let lifetime_cost_usd = self
+            .accounts
+            .load_account_lifetime_costs(std::slice::from_ref(&stored.account.id))
+            .await
+            .map_err(|error| map_store_error(error, "account lifetime cost"))?
+            .remove(&stored.account.id);
         Ok(AccountDirectoryItem {
             capacity: stored.capacity,
             capabilities: provider
@@ -484,6 +490,7 @@ impl DefaultAccountsService {
             ),
             projection: stored.projection,
             usage,
+            lifetime_cost_usd,
             account: stored.account,
             quota,
             subscription: None,
@@ -604,6 +611,11 @@ impl AccountsService for DefaultAccountsService {
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
         let mut api_key_usage = self.load_api_key_usage(&page.items).await?;
+        let mut lifetime_costs = self
+            .accounts
+            .load_account_lifetime_costs(&ids)
+            .await
+            .map_err(|error| map_store_error(error, "account lifetime costs"))?;
         let mut items = page
             .items
             .into_iter()
@@ -636,6 +648,7 @@ impl AccountsService for DefaultAccountsService {
                         Some(&quota),
                     ),
                     usage,
+                    lifetime_cost_usd: lifetime_costs.remove(&item.account.id),
                     account: item.account,
                     projection: item.projection,
                     quota,

@@ -404,6 +404,43 @@ impl AccountStore for PgAdminAccountStore {
             .collect())
     }
 
+    async fn load_account_lifetime_costs(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<BTreeMap<String, String>> {
+        if account_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = sqlx::query(
+            "select provider_account_ref, total_usd::text as total_usd
+               from provider_account_usage_totals
+              where provider_account_ref = any($1::text[])",
+        )
+        .bind(account_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|source| {
+            admin_store_error(
+                ENTITY,
+                postgres_unavailable("load account lifetime costs", source),
+            )
+        })?;
+        rows.into_iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("provider_account_ref")?,
+                    row.try_get("total_usd")?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, sqlx::Error>>()
+            .map_err(|source| {
+                admin_store_error(
+                    ENTITY,
+                    postgres_unavailable("decode account lifetime costs", source),
+                )
+            })
+    }
+
     async fn load_account_usage_by_windows(
         &self,
         windows: &[AccountUsageWindowQuery],
