@@ -62,7 +62,8 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     key: 'subscription',
     label: t('accounts.fields.subscriptionAndResetCredits'),
     kind: 'custom',
-    size: '2xl',
+    width: 360,
+    fixedWidth: true,
   },
   {
     key: 'usage',
