@@ -179,6 +179,8 @@ export interface Account {
   quota: AccountQuota
   usage: AccountUsage
   groups: AccountGroupRef[]
+  retainedCostUsd: string | null
+  retainedCostUsdDisplay: string
   subscription: AccountSubscriptionSummary | null
   resetCredits: AccountResetCreditsSummary | null
 }

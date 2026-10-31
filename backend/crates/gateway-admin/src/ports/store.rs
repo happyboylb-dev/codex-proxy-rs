@@ -145,6 +145,12 @@ pub trait AccountStore:
         account_ids: &[String],
     ) -> AdminStoreResult<Vec<AccountUsage>>;
 
+    /// 读取请求日志保留期内的账号 USD 费用
+    async fn load_account_retained_costs(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<BTreeMap<String, String>>;
+
     async fn load_account_usage_by_windows(
         &self,
         windows: &[AccountUsageWindowQuery],

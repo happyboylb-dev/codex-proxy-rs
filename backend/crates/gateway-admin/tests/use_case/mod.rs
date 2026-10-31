@@ -513,6 +513,13 @@ impl AccountStore for UnavailableStore {
         Err(unavailable("account"))
     }
 
+    async fn load_account_retained_costs(
+        &self,
+        _account_ids: &[String],
+    ) -> AdminStoreResult<std::collections::BTreeMap<String, String>> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
     async fn load_account_usage(
         &self,
         _: TimeRange,

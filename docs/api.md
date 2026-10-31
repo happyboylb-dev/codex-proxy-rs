@@ -900,6 +900,11 @@ Provider 不支持能力、上游查询失败或没有对应数据时，摘要�
 读取运行态失败时为 `null`；`totalSlots` 是应用账号独立配置或全局默认值后的上限，`null` 表示不限。
 该上限不代表上游实际允许的并发数
 
+账号列表和详情中的 `retainedCostUsd` 是日志保留期内已记录的 USD 费用合计，使用十进制字符串，
+`retainedCostUsdDisplay` 是对应金额展示；没有保留期内已知 USD 费用时分别为 `null` 和 `—`。
+统计范围使用 `usage_retention_days`，请求日志清理后对应费用也不再计入，未知费用不补算。
+订阅账号的本地估算费用不代表上游订阅账单
+
 并发明细返回 `accountId`、`entries`、`total`、`page`、`pageSize` 和 `observedAt`，只统计普通并发池。每条包含 `leaseId`、`requestId`、`clientKeyId`、`clientKeyName`、`model`（入口请求模型）、`clientIp`、`startedAt`、`startedAtDisplay` 和 `occupiedMs`。占用时长从取得账号租约开始，不包含排队；缺少入口事实时相应字段为 `null`，租约仍计入总数
 
 查询需要管理员会话，账号不存在返回 404；`page` 从 1 开始，`pageSize` 为 1–100，偏移不能超过 `u32` 范围。结果是查询时的实时快照，按租约有效期排列，续期和请求完成可能改变跨页位置；接口禁止缓存，不提供历史记录

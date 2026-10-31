@@ -461,6 +461,9 @@ function formatDateTime(value: string | null | undefined): string {
                 <div>
                   {{ row.subscription ? t('accounts.fields.subscriptionEndsIn', { expiresAt: row.subscription.expiresAtDisplay, days: row.subscription.daysRemaining }) : t('accounts.fields.subscriptionUnavailable') }}
                 </div>
+                <div>
+                  {{ t('accounts.fields.retainedCostSummary', { amount: row.retainedCostUsdDisplay || '—' }) }}
+                </div>
               </div>
             </template>
 

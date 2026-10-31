@@ -594,6 +594,7 @@
     "fields": {
       "platformType": "Provider",
       "proxy": "Proxy",
+      "retainedCostSummary": "Retained cost {amount}",
       "accountGrouping": "Groups",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",

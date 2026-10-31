@@ -71,6 +71,7 @@ pub(super) fn account_view(
         plan_type_display,
         projection,
         usage,
+        retained_cost_usd,
         quota,
         protection_rules,
         subscription,
@@ -144,6 +145,11 @@ pub(super) fn account_view(
         updated_at_display: time.datetime(&account.updated_at),
         quota,
         usage,
+        retained_cost_usd_display: retained_cost_usd.as_ref().map_or_else(
+            || "—".to_owned(),
+            |value| format_decimal_currency(value, "USD"),
+        ),
+        retained_cost_usd,
         subscription: subscription.map(|value| AccountSubscriptionSummaryView {
             expires_at: value.expires_at.to_rfc3339(),
             expires_at_display: time.datetime(&value.expires_at),

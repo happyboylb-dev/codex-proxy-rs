@@ -594,6 +594,7 @@
     "fields": {
       "platformType": "平臺",
       "proxy": "代理",
+      "retainedCostSummary": "保留期費用 {amount}",
       "accountGrouping": "分組",
       "lastUsed": "最後使用",
       "tokenExpires": "令牌過期",
