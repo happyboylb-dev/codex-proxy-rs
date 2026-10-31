@@ -583,6 +583,9 @@
     },
     "fields": {
       "platformType": "Provider",
+      "subscriptionAndResetCredits": "Subscription & reset credits",
+      "resetCreditsSummary": "Reset credits: {count} · expires {expiresAt}",
+      "subscriptionSummary": "Subscription ends {expiresAt} · {days} days left",
       "accountGrouping": "Groups",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",

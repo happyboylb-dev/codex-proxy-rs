@@ -778,6 +778,12 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 读取运行态失败时为 `null`；`totalSlots` 是应用账号独立配置或全局默认值后的上限，`null` 表示不限。
 该上限不代表上游实际允许的并发数
 
+账号列表视图包含 `subscription` 与 `resetCredits` 两个可选摘要。列表仅查询当前页账号的
+Provider 上游信息；Provider 不支持、查询失败或没有对应信息时返回 `null`，不会因此改变账号状态。
+`subscription` 包含 `expiresAt`、`expiresAtDisplay` 和按查询时刻计算的 `daysRemaining`；
+`resetCredits` 包含可用重置卡数量 `availableCount`，以及最早到期卡的 `expiresAt` 和
+`expiresAtDisplay`。这些摘要只用于管理端展示，不写入本地额度快照，也不参与自动消费计划。
+
 并发明细返回 `accountId`、`entries`、`total`、`page`、`pageSize` 和 `observedAt`，只统计普通并发池。每条包含 `leaseId`、`requestId`、`clientKeyId`、`clientKeyName`、`model`（入口请求模型）、`clientIp`、`startedAt`、`startedAtDisplay` 和 `occupiedMs`。占用时长从取得账号租约开始，不包含排队；缺少入口事实时相应字段为 `null`，租约仍计入总数
 
 查询需要管理员会话，账号不存在返回 404；`page` 从 1 开始，`pageSize` 为 1–100，偏移不能超过 `u32` 范围。结果是查询时的实时快照，按租约有效期排列，续期和请求完成可能改变跨页位置；接口禁止缓存，不提供历史记录

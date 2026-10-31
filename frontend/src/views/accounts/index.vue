@@ -327,6 +327,23 @@ const {
               </div>
             </template>
 
+            <template #subscription="{ row }">
+              <div class="flex min-w-0 flex-col gap-0.5 text-cp-sm leading-tight">
+                <span class="truncate">
+                  {{ t('accounts.fields.resetCreditsSummary', {
+                    count: row.resetCredits?.availableCount ?? '—',
+                    expiresAt: row.resetCredits?.expiresAtDisplay || '—',
+                  }) }}
+                </span>
+                <span class="truncate">
+                  {{ t('accounts.fields.subscriptionSummary', {
+                    expiresAt: row.subscription?.expiresAtDisplay || '—',
+                    days: row.subscription?.daysRemaining ?? '—',
+                  }) }}
+                </span>
+              </div>
+            </template>
+
             <template #usage="{ row }">
               <AccountQuotaSummaryCell :account="row" @show-concurrency="openConcurrency(row)" />
             </template>

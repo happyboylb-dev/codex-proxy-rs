@@ -72,6 +72,8 @@ pub(super) fn account_view(
         projection,
         usage,
         quota,
+        subscription,
+        reset_credits,
     } = item;
     let status = projection.status.as_str().to_owned();
     let cooldown = projection.cooldown;
@@ -139,6 +141,23 @@ pub(super) fn account_view(
         updated_at_display: time.datetime(&account.updated_at),
         quota,
         usage,
+        subscription: subscription.map(|value| AccountSubscriptionSummaryView {
+            expires_at: value.expires_at.to_rfc3339(),
+            expires_at_display: time.datetime(&value.expires_at),
+            days_remaining: (value.expires_at - time.now()).num_days(),
+        }),
+        reset_credits: reset_credits.map(|value| {
+            let expires_at = value
+                .credits
+                .iter()
+                .filter_map(|credit| credit.expires_at)
+                .min();
+            AccountResetCreditsSummaryView {
+                available_count: value.available_count,
+                expires_at: expires_at.map(|value| value.to_rfc3339()),
+                expires_at_display: expires_at.map(|value| time.datetime(&value)),
+            }
+        }),
     }
 }
 

@@ -305,6 +305,24 @@ pub struct AccountView {
     pub updated_at_display: String,
     pub quota: AccountQuotaView,
     pub usage: AccountUsageView,
+    pub subscription: Option<AccountSubscriptionSummaryView>,
+    pub reset_credits: Option<AccountResetCreditsSummaryView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSubscriptionSummaryView {
+    pub expires_at: String,
+    pub expires_at_display: String,
+    pub days_remaining: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountResetCreditsSummaryView {
+    pub available_count: u64,
+    pub expires_at: Option<String>,
+    pub expires_at_display: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

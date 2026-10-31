@@ -486,7 +486,47 @@ impl DefaultAccountsService {
             usage,
             account: stored.account,
             quota,
+            subscription: None,
+            reset_credits: None,
         })
+    }
+
+    async fn read_account_online_summary(
+        provider: &Arc<dyn crate::ports::provider::ProviderAdmin>,
+        account_id: &ProviderAccountId,
+        capabilities: crate::model::accounts::ProviderAccountCapabilities,
+    ) -> (
+        Option<crate::model::provider_credentials::ProviderSubscription>,
+        Option<ProviderResetCredits>,
+    ) {
+        futures::join!(
+            async {
+                if capabilities.subscription {
+                    match provider.subscription(account_id).await {
+                        Ok(value) => value,
+                        Err(error) => {
+                            tracing::warn!(account_id = %account_id, error = %error, "account subscription projection failed");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            },
+            async {
+                if capabilities.reset_credits {
+                    match provider.reset_credits(account_id).await {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            tracing::warn!(account_id = %account_id, error = %error, "account reset credit projection failed");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            },
+        )
     }
 }
 
@@ -564,7 +604,7 @@ impl AccountsService for DefaultAccountsService {
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
         let mut api_key_usage = self.load_api_key_usage(&page.items).await?;
-        let items = page
+        let mut items = page
             .items
             .into_iter()
             .zip(quotas)
@@ -599,9 +639,25 @@ impl AccountsService for DefaultAccountsService {
                     account: item.account,
                     projection: item.projection,
                     quota,
+                    subscription: None,
+                    reset_credits: None,
                 })
             })
             .collect::<Result<Vec<_>, AdminError>>()?;
+        let online_summaries = futures::future::join_all(items.iter().map(|item| async {
+            let Some(provider) = providers.require(&item.account.provider_kind).ok() else {
+                return (None, None);
+            };
+            let Ok(account_id) = ProviderAccountId::new(item.account.id.clone()) else {
+                return (None, None);
+            };
+            Self::read_account_online_summary(&provider, &account_id, item.capabilities).await
+        }))
+        .await;
+        for (item, (subscription, reset_credits)) in items.iter_mut().zip(online_summaries) {
+            item.subscription = subscription;
+            item.reset_credits = reset_credits;
+        }
         Ok(AccountDirectoryPage {
             config_revision: page.config_revision,
             items,

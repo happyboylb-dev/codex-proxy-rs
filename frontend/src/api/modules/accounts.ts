@@ -168,6 +168,8 @@ export interface Account {
   updatedAtDisplay: string
   quota: AccountQuota
   usage: AccountUsage
+  subscription: AccountSubscriptionSummary | null
+  resetCredits: AccountResetCreditsSummary | null
   groups: AccountGroupRef[]
 }
 
@@ -285,6 +287,18 @@ export interface AccountSubscription {
   billingCurrency: string | null
   observedAt: string
   observedAtDisplay: string
+}
+
+export interface AccountSubscriptionSummary {
+  expiresAt: string
+  expiresAtDisplay: string
+  daysRemaining: number
+}
+
+export interface AccountResetCreditsSummary {
+  availableCount: number
+  expiresAt: string | null
+  expiresAtDisplay: string | null
 }
 
 export interface ProfileActivityCalendar {

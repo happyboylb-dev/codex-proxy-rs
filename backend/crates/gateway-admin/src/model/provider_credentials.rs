@@ -1254,6 +1254,10 @@ pub struct AccountDirectoryItem {
     pub projection: gateway_core::account::AccountStatusProjection,
     pub usage: Option<super::accounts::AccountUsage>,
     pub quota: ProviderQuota,
+    /// 当前 Provider 订阅周期的安全展示事实
+    pub subscription: Option<ProviderSubscription>,
+    /// 当前 Provider 可用重置卡的安全展示事实
+    pub reset_credits: Option<ProviderResetCredits>,
 }
 
 /// 统一账号目录页

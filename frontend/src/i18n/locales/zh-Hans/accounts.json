@@ -583,6 +583,9 @@
     },
     "fields": {
       "platformType": "平台",
+      "subscriptionAndResetCredits": "订阅与重置卡",
+      "resetCreditsSummary": "重置卡 {count} 张 · 到期 {expiresAt}",
+      "subscriptionSummary": "订阅至 {expiresAt} · 剩余 {days} 天",
       "accountGrouping": "分组",
       "lastUsed": "最后使用",
       "tokenExpires": "令牌过期",
