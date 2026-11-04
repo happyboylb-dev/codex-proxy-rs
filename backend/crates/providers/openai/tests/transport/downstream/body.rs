@@ -338,6 +338,37 @@ async fn backend_websocket_should_send_default_store_and_normalized_system_role(
     );
 }
 
+#[test]
+fn encoder_should_preserve_responses_truncation_and_nested_names_in_generic_path() {
+    let body = json!({
+        "model": "gpt-test",
+        "truncation": "auto",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}],
+        "tools": [{
+            "type": "function",
+            "name": "lookup",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "truncation": {"type": "string"}
+                }
+            }
+        }],
+        "future_field": {"truncation": "keep_nested"}
+    });
+    let encoded = encode_downstream_request(body);
+
+    assert_eq!(encoded.body().get("truncation"), Some(&json!("auto")));
+    assert_eq!(
+        encoded.body()["tools"][0]["parameters"]["properties"]["truncation"],
+        json!({"type": "string"})
+    );
+    assert_eq!(
+        encoded.body()["future_field"]["truncation"],
+        json!("keep_nested")
+    );
+}
+
 fn encode_downstream_request(body: Value) -> CodexResponsesRequest {
     let payload =
         ProtocolPayload::json_object("openai", body.as_object().expect("request object").clone())

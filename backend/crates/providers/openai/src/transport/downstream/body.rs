@@ -5,6 +5,11 @@ use serde_json::{Map, Value, json};
 /// 非官方客户端及跨客户端历史回填的兼容入口；调用方必须已选定 Codex/OAuth 上游
 /// 只处理已验证被拒绝的字段，不根据客户端品牌推断整份历史是否合法
 pub(crate) fn normalize_non_codex_request_body(body: &mut Map<String, Value>) {
+    // 官方 OpenAI Responses API 允许顶层 truncation 控制截断策略
+    // 但 Codex OAuth 上游在 HTTP 与 WebSocket 均明确拒绝该参数并返回 400 Unsupported parameter: truncation
+    // 仅在选定 OAuth 上游后剥离顶层 truncation，保留工具参数及嵌套对象中的同名字段
+    body.shift_remove("truncation");
+
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return;
     };

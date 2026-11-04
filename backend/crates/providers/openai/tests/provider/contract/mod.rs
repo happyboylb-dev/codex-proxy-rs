@@ -915,6 +915,59 @@ async fn replay_compatibility_should_preserve_non_array_input_without_guessing()
     }
 }
 
+#[tokio::test]
+async fn downstream_truncation_is_dropped_only_for_oauth_on_both_transports() {
+    let original = json!({
+        "model": "gpt-5.4",
+        "store": false,
+        "stream": true,
+        "truncation": "auto",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}],
+        "instructions": "Preserve the original instructions.",
+        "tools": [{
+            "type": "function",
+            "name": "echo",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "truncation": {"type": "string"},
+                    "content": {"type": "array"}
+                }
+            }
+        }],
+        "future_field": {"truncation": "keep_nested"},
+        "client_metadata": {"extension": {"truncation": "keep_metadata"}}
+    });
+
+    for (api_key, websocket, expect_truncation) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let actual = capture_downstream_request(original.clone(), api_key, websocket, false).await;
+        if expect_truncation {
+            assert_eq!(actual.get("truncation"), Some(&json!("auto")));
+        } else {
+            assert_eq!(actual.get("truncation"), None);
+        }
+        assert_eq!(
+            actual["tools"][0]["parameters"]["properties"]["truncation"],
+            json!({"type": "string"})
+        );
+        assert_eq!(actual["future_field"]["truncation"], json!("keep_nested"));
+        assert_eq!(
+            actual["client_metadata"]["extension"]["truncation"],
+            json!("keep_metadata")
+        );
+        assert_eq!(actual["model"], json!("gpt-5.4"));
+        assert_eq!(
+            actual["instructions"],
+            json!("Preserve the original instructions.")
+        );
+    }
+}
+
 async fn capture_replay_compatibility_request(
     input: Value,
     api_key: bool,
