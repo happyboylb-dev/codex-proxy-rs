@@ -13,6 +13,8 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSettings {
     pub(crate) values: SettingsValues,
+    pub(crate) account_error_protection:
+        std::sync::Arc<crate::account::CompiledAccountErrorProtection>,
     pub(crate) privacy: Option<std::sync::Arc<dyn super::privacy::CompiledPrivacyPolicy>>,
     pub(crate) account_selection_policy: AccountSelectionPolicy,
     pub(crate) client_queue_policy: ConcurrencyQueuePolicy,
@@ -23,10 +25,29 @@ pub(crate) struct CompiledSettings {
 
 impl CompiledSettings {
     pub(crate) fn new(
-        settings: SettingsValues,
+        mut settings: SettingsValues,
         compiler: Option<&dyn super::privacy::PrivacyPolicyCompiler>,
         previous: Option<&Self>,
     ) -> Result<Self, InvalidSettings> {
+        if let Some(previous) = previous {
+            settings.account_error_protection_revision =
+                previous.values.account_error_protection_revision;
+        }
+        if settings.account_error_protection_revision == 0 {
+            return Err(InvalidSettings);
+        }
+        settings
+            .account_error_protection
+            .validate()
+            .map_err(|_| InvalidSettings)?;
+        let account_error_protection = previous
+            .filter(|previous| {
+                previous.values.account_error_protection == settings.account_error_protection
+            })
+            .map_or_else(
+                || std::sync::Arc::new(settings.account_error_protection.compile()),
+                |previous| previous.account_error_protection.clone(),
+            );
         let privacy = if let Some(previous) = previous.filter(|previous| {
             previous.values.codex_privacy_policy == settings.codex_privacy_policy
         }) {
@@ -53,13 +74,12 @@ impl CompiledSettings {
         super::validate_request_limits(
             settings.max_waiting_per_key,
             settings.max_waiting_per_account,
-            settings.concurrency_wait_timeout_seconds,
+            settings.key_queue_timeout_seconds,
+            settings.account_queue_timeout_seconds,
             settings.max_account_rotations,
             settings.openai_session_affinity_ttl_hours,
         )
         .map_err(|_| InvalidSettings)?;
-        let queue_timeout =
-            Duration::from_secs(u64::from(settings.concurrency_wait_timeout_seconds));
         let responses_max_decompressed_body_bytes =
             super::response_body_limit(settings.responses_max_decompressed_body_bytes)
                 .map_err(|_| InvalidSettings)?;
@@ -81,13 +101,15 @@ impl CompiledSettings {
             u64::from(settings.openai_session_affinity_ttl_hours) * 3600,
         ))
         .with_smart_scheduling(settings.smart_scheduling)
+        .with_quota_reset_window_weights(settings.quota_reset_window_weights)
         .with_queue(ConcurrencyQueuePolicy {
             max_waiting: settings.max_waiting_per_account,
-            timeout: queue_timeout,
-        });
+            timeout: Duration::from_secs(u64::from(settings.account_queue_timeout_seconds)),
+        })
+        .with_switch_account_on_queue_failure(settings.switch_account_on_queue_failure);
         let client_queue_policy = ConcurrencyQueuePolicy {
             max_waiting: settings.max_waiting_per_key,
-            timeout: queue_timeout,
+            timeout: Duration::from_secs(u64::from(settings.key_queue_timeout_seconds)),
         };
         let request_location = settings
             .request_location_enabled
@@ -100,6 +122,7 @@ impl CompiledSettings {
             }
         }
         Ok(Self {
+            account_error_protection,
             account_selection_policy,
             client_queue_policy,
             responses_max_decompressed_body_bytes,

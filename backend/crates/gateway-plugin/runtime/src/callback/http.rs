@@ -55,6 +55,30 @@ impl HttpCallbacks<'_> {
         .await
     }
 
+    pub(super) async fn proxy(
+        &self,
+        proxies: &super::PluginProxyPortSlot,
+        params: serde_json::Value,
+        payload: Vec<u8>,
+    ) -> Result<RpcReply, PluginFault> {
+        let request: wire::ProxyHttpRequest = decode(params)?;
+        let maximum_body_bytes = self.body_limit(&payload)?;
+        let proxy = proxies.resolve(&request.proxy_id).await?;
+        self.send(
+            HttpRequest {
+                method: request.request.method,
+                url: request.request.url,
+                headers: request.request.headers,
+                body: payload,
+                maximum_body_bytes,
+            },
+            true,
+            None,
+            Some(&proxy),
+        )
+        .await
+    }
+
     pub(super) async fn send(
         &self,
         request: HttpRequest,
@@ -75,10 +99,11 @@ impl HttpCallbacks<'_> {
         let timeout = call.timeout()?;
         let attempt = call.start_upstream(upstream_purpose)?;
         let response = client.open(request, proxy, network, timeout).await;
-        attempt.finish(
+        attempt.finish_http(
             response
                 .as_ref()
                 .map_or_else(|error| error.send_state, |_| UpstreamSendState::Sent),
+            response.as_ref().ok().map(|response| response.status),
         );
         let response = response.map_err(http_error)?;
         let mut body = response.body;

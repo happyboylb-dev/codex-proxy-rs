@@ -27,15 +27,6 @@ pub trait ProviderAccountRepository: Send + Sync {
         update: ProviderAccountStateUpdate,
     ) -> StoreResult<bool>;
     async fn set_provider_account_enabled(&self, id: &str, enabled: bool) -> StoreResult<bool>;
-    async fn compare_and_swap_provider_quota(
-        &self,
-        account_id: &str,
-        expected_revision: Revision,
-        quota: JsonObject,
-        observed_at: DateTime<Utc>,
-        state: QuotaState,
-        plan_type: Option<&str>,
-    ) -> StoreResult<bool>;
     async fn touch_provider_quota_observation(
         &self,
         account_id: &str,
@@ -88,12 +79,104 @@ pub trait ProviderAccountAdminRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgProviderAccountRepository {
     pub(crate) pool: PgPool,
+    protection: Option<std::sync::Arc<dyn gateway_core::provider_ports::ProviderCooldownPort>>,
 }
 
 impl PgProviderAccountRepository {
     #[must_use]
     pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            protection: None,
+        }
+    }
+    #[must_use]
+    pub fn with_account_error_protection(
+        mut self,
+        protection: std::sync::Arc<dyn gateway_core::provider_ports::ProviderCooldownPort>,
+    ) -> Self {
+        self.protection = Some(protection);
+        self
+    }
+
+    pub(super) async fn list_provider_account_summaries(
+        &self,
+        provider_kind: Option<&str>,
+        include_disabled: bool,
+        account_ids: Option<&[&str]>,
+        omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
+    ) -> StoreResult<Vec<ProviderAccountSummary>> {
+        let mut query = sqlx::QueryBuilder::<Postgres>::new(
+            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
+                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
+                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
+                    credential_observed_at, quota_access_state, quota_evidence,
+                    quota_access_observed_at, quota_reset_at,
+                    quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
+             from provider_accounts
+             left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
+               on outbound_proxy_id = location_proxy_id
+             where true",
+        );
+        if let Some(provider_kind) = provider_kind {
+            query.push(" and provider_kind = ").push_bind(provider_kind);
+        }
+        if !include_disabled {
+            query.push(" and enabled");
+        }
+        if let Some(account_ids) = account_ids {
+            query
+                .push(" and id = any(")
+                .push_bind(account_ids)
+                .push("::text[])");
+        }
+        if let Some(omit) = omissions {
+            let hashes = omit
+                .documents
+                .iter()
+                .map(<[u8; 32]>::as_slice)
+                .collect::<Vec<_>>();
+            let exceptions = omit
+                .exceptions
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>();
+            query.push(" and not exists (select 1 from provider_account_model_catalogs c
+                where c.account_id=provider_accounts.id and c.credential_revision=provider_accounts.credential_revision
+                and c.plan_type is not distinct from provider_accounts.plan_type and c.document_hash=any(")
+                .push_bind(hashes).push("::bytea[]) and c.observed_at <= ").push_bind(DateTime::<Utc>::from(omit.as_of))
+                .push(" and not (c.account_id=any(").push_bind(exceptions).push("::text[])))");
+        }
+        query.push(" order by provider_kind, name, id");
+        let rows = query
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("list provider accounts", source))?;
+        rows.into_iter().map(account_summary_from_row).collect()
+    }
+
+    /// PostgreSQL 已提交的凭据结果不能因可丢失运行态失败而回报未提交
+    pub(super) async fn advance_protection_revision(&self, account: &str, revision: Revision) {
+        let Some(protection) = &self.protection else {
+            return;
+        };
+        let (Ok(account), Ok(revision)) = (
+            CoreProviderAccountId::new(account),
+            CoreCredentialRevision::new(revision.get()),
+        ) else {
+            return;
+        };
+        if !matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                protection.advance_protection_revision(&account, revision)
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            tracing::warn!("credential committed but account protection revision was not advanced");
+        }
     }
 }
 
@@ -124,7 +207,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         let rows = sqlx::query(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, concurrency_limit, weight, model_access_json, credential_state,
+                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
@@ -150,25 +233,8 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         provider_kind: Option<&str>,
         include_disabled: bool,
     ) -> StoreResult<Vec<ProviderAccountSummary>> {
-        let rows = sqlx::query(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, concurrency_limit, weight, model_access_json, credential_state,
-                    credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at,
-                    quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
-             from provider_accounts
-             left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-               on outbound_proxy_id = location_proxy_id
-             where ($1::text is null or provider_kind = $1) and ($2 or enabled)
-             order by provider_kind, name, id",
-        )
-        .bind(provider_kind)
-        .bind(include_disabled)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("list provider accounts", source))?;
-        rows.into_iter().map(account_summary_from_row).collect()
+        self.list_provider_account_summaries(provider_kind, include_disabled, None, None)
+            .await
     }
 
     async fn insert_provider_account(&self, account: NewProviderAccount) -> StoreResult<()> {
@@ -231,7 +297,6 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
 
     async fn update_provider_account(&self, account: UpdateProviderAccount) -> StoreResult<bool> {
         require_nonempty(ENTITY, "id", &account.id)?;
-        require_nonempty(ENTITY, "name", &account.name)?;
         let result = sqlx::query(
             "update provider_accounts
              set name = $2, email = $3, plan_type = $4, updated_at = greatest(now(), updated_at)
@@ -262,7 +327,9 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         }
         let next = sqlx::query_scalar::<_, i64>(
             "update provider_accounts
-             set provider_credentials_json = $3,
+             set quota_warmup_state = case when $7 then quota_warmup_state else '{}'::jsonb end, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1, provider_quota_json = case when $7 then provider_quota_json else null end, quota_paused = case when $7 then quota_paused else false end,
+                 quota_observed_at = case when $7 then quota_observed_at else null end,
+                 provider_credentials_json = $3,
                  credential_revision = credential_revision + 1,
                  has_refresh_token = $4,
                  access_token_expires_at = $5,
@@ -277,16 +344,20 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         .bind(update.has_refresh_token)
         .bind(update.access_token_expires_at)
         .bind(update.next_refresh_at)
+        .bind(update.preserve_profile)
         .fetch_optional(&self.pool)
         .await
         .map_err(|source| postgres_unavailable("compare and swap provider credentials", source))?
         .ok_or(StoreError::Conflict {
             source: None,
             entity: ENTITY,
-            id: update.account_id,
+            id: update.account_id.clone(),
             kind: ConflictKind::StaleRevision,
         })?;
-        Revision::new(to_u64(next)?)
+        let revision = Revision::new(to_u64(next)?)?;
+        self.advance_protection_revision(&update.account_id, revision)
+            .await;
+        Ok(revision)
     }
 
     async fn apply_provider_account_state(
@@ -329,86 +400,13 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         Ok(result.rows_affected() == 1)
     }
 
-    async fn compare_and_swap_provider_quota(
-        &self,
-        account_id: &str,
-        expected_revision: Revision,
-        quota: JsonObject,
-        observed_at: DateTime<Utc>,
-        state: QuotaState,
-        plan_type: Option<&str>,
-    ) -> StoreResult<bool> {
-        require_nonempty(ENTITY, "account_id", account_id)?;
-        validate_object_size("provider_quota_json", &quota, QUOTA_MAX_BYTES)?;
-        let access_observed_at = state.observed_at().map(DateTime::<Utc>::from);
-        let result = sqlx::query(
-            "update provider_accounts
-             set provider_quota_json = $3, quota_observed_at = $4,
-                 plan_type = coalesce($9, plan_type),
-                 quota_access_state = case
-                   when $7::timestamptz is not null
-                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
-                   then $5 else quota_access_state end,
-                 quota_evidence = case
-                   when $7::timestamptz is not null
-                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
-                   then $6 else quota_evidence end,
-                 quota_access_observed_at = case
-                   when $7::timestamptz is not null
-                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
-                   then $7 else quota_access_observed_at end,
-                 quota_reset_at = case
-                   when $7::timestamptz is not null
-                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
-                   then $8 else quota_reset_at end,
-                 updated_at = greatest(now(), updated_at, $4, $7)
-             where id = $1 and credential_revision = $2
-               and (quota_observed_at is null or quota_observed_at <= $4)",
-        )
-        .bind(account_id)
-        .bind(to_i64(expected_revision.get())?)
-        .bind(quota.as_value())
-        .bind(observed_at)
-        .bind(state.access().as_str())
-        .bind(state.evidence().map(QuotaEvidence::as_str))
-        .bind(access_observed_at)
-        .bind(state.reset_at().map(DateTime::<Utc>::from))
-        .bind(plan_type)
-        .execute(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("compare and swap provider quota", source))?;
-        Ok(result.rows_affected() == 1)
-    }
-
     async fn apply_provider_quota_access(
         &self,
         account_id: &str,
         expected_revision: Revision,
         state: QuotaState,
     ) -> StoreResult<bool> {
-        require_nonempty(ENTITY, "account_id", account_id)?;
-        let observed_at = state
-            .observed_at()
-            .map(DateTime::<Utc>::from)
-            .ok_or_else(|| invalid("quota access change requires observed_at"))?;
-        let result = sqlx::query(
-            "update provider_accounts
-             set quota_access_observed_at = $3, quota_access_state = $4,
-                 quota_evidence = $5, quota_reset_at = $6,
-                 updated_at = greatest(now(), updated_at, $3)
-             where id = $1 and credential_revision = $2
-               and (quota_access_observed_at is null or quota_access_observed_at <= $3)",
-        )
-        .bind(account_id)
-        .bind(to_i64(expected_revision.get())?)
-        .bind(observed_at)
-        .bind(state.access().as_str())
-        .bind(state.evidence().map(QuotaEvidence::as_str))
-        .bind(state.reset_at().map(DateTime::<Utc>::from))
-        .execute(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("apply provider quota access", source))?;
-        Ok(result.rows_affected() == 1)
+        write_quota_access(&self.pool, account_id, expected_revision, state).await
     }
 
     async fn touch_provider_quota_observation(
@@ -491,7 +489,15 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             postgres_unavailable("begin provider account admin import", source)
         })?;
         let result = import_provider_accounts_in_transaction(&mut transaction, command).await;
-        finish_admin_transaction(transaction, result, "provider account admin import").await
+        let imported =
+            finish_admin_transaction(transaction, result, "provider account admin import").await?;
+        use futures::{StreamExt as _, stream};
+        stream::iter(&imported.credential_revisions)
+            .for_each_concurrent(32, |(account, revision)| {
+                self.advance_protection_revision(account, *revision)
+            })
+            .await;
+        Ok(imported)
     }
 
     async fn rotate_provider_account(
@@ -501,8 +507,15 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         let mut transaction = self.pool.begin().await.map_err(|source| {
             postgres_unavailable("begin provider account admin rotation", source)
         })?;
-        let result = rotate_provider_account_admin_in_transaction(&mut transaction, command).await;
-        finish_admin_transaction(transaction, result, "provider account admin rotation").await
+        let account_id = command.credential.account_id.clone();
+        let result =
+            rotate_provider_account_admin_in_transaction(&mut transaction, command, false).await;
+        let rotation =
+            finish_admin_transaction(transaction, result, "provider account admin rotation")
+                .await?;
+        self.advance_protection_revision(&account_id, rotation.credential_revision)
+            .await;
+        Ok(rotation)
     }
 
     async fn batch_update_provider_accounts_admin(
@@ -518,6 +531,21 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         })?;
         let result = async {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
+            if command.quota_settings.is_some() {
+                for id in &command.account_ids {
+                    let pause = command.pauses.get(id).ok_or_else(|| invalid("缺少额度桶设置结论"))?;
+                    let updated = sqlx::query("update provider_accounts set quota_settings = $2, quota_paused = $3
+                        where id = $1 and credential_revision = $4 and quota_settings = $6
+                          and ($7 or quota_observed_at is not distinct from $5)")
+                        .bind(id).bind(sqlx::types::Json(&pause.settings)).bind(pause.paused)
+                        .bind(to_i64(pause.revision.get())?).bind(pause.observed_at)
+                        .bind(sqlx::types::Json(&pause.previous_settings)).bind(pause.settings.is_empty())
+                        .execute(&mut *transaction).await.map_err(|source| postgres_unavailable("set account quota settings", source))?;
+                    if updated.rows_affected() == 0 {
+                        return Err(StoreError::Conflict { source: None, entity: ENTITY, id: id.clone(), kind: ConflictKind::StaleRevision });
+                    }
+                }
+            }
             update_provider_accounts_scheduling_in_transaction(
                 &mut transaction,
                 &command.account_ids,
@@ -528,6 +556,11 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 command.outbound_proxy.as_ref(),
             )
             .await?;
+            if let Some(enabled) = command.auto_use_quota_credits {
+                sqlx::query("update provider_accounts set auto_use_quota_credits = $2 where id = any($1) and auto_use_quota_credits <> $2")
+                    .bind(&command.account_ids).bind(enabled).execute(&mut *transaction).await
+                    .map_err(|source| postgres_unavailable("set account quota credits policy", source))?;
+            }
             if let Some(group_ids) = &command.group_ids {
                 replace_account_group_assignments_in_transaction(
                     &mut transaction,
@@ -541,6 +574,14 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     &mut transaction,
                     &command.account_ids,
                     notes,
+                )
+                .await?;
+            }
+            if let Some(name) = command.name.as_deref() {
+                update_provider_account_name_in_transaction(
+                    &mut transaction,
+                    &command.account_ids,
+                    name,
                 )
                 .await?;
             }
@@ -571,7 +612,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                          when access_token_expires_at <= now() then null
                          else access_token_expires_at
                      end,
-                     provider_quota_json = null,
+                     provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
                      quota_observed_at = null,
                      quota_access_state = 'allowed',
                      quota_evidence = null,
@@ -626,6 +667,20 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         .await;
         finish_admin_transaction(transaction, result, "provider account admin deletion").await
     }
+}
+
+async fn update_provider_account_name_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    account_ids: &[String],
+    name: &str,
+) -> StoreResult<()> {
+    sqlx::query("update provider_accounts set name = $2 where id = any($1::text[])")
+        .bind(account_ids)
+        .bind(name.trim())
+        .execute(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("update provider account name", source))?;
+    Ok(())
 }
 
 async fn update_provider_account_notes_in_transaction(
@@ -734,7 +789,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            next_refresh_at = excluded.next_refresh_at,
            enabled = excluded.enabled,
            credential_state = excluded.credential_state,
-           provider_quota_json = null,
+           provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
            quota_access_state = 'unknown',
            quota_evidence = null,
            quota_access_observed_at = null,
@@ -798,6 +853,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     profile: &UpdateProviderAccount,
     replacement_identity: Option<&ProviderAccountIdentity>,
     update: &ProviderCredentialUpdate,
+    preserve_name: bool,
 ) -> StoreResult<Revision> {
     let replace_identity = replacement_identity.is_some();
     let upstream_user_id = replacement_identity.map(ProviderAccountIdentity::upstream_user_id);
@@ -806,9 +862,15 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     // 事务时间可能早于应用写入的额度观测，保留既有时间下界，避免轮换破坏时间约束
     let next = sqlx::query_scalar::<_, i64>(
         "update provider_accounts
-         set name = case when $14 then name else $4 end,
+         set name = case when $14 or $16 then name else $4 end,
              email = case when $14 then email else $5 end,
              plan_type = case when $14 then plan_type else $6 end,
+             quota_warmup_state = case when $14 then quota_warmup_state else '{}'::jsonb end, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1, provider_quota_json = case when $14 then provider_quota_json else null end, quota_paused = case when $14 then quota_paused else false end,
+             quota_observed_at = case when $14 then quota_observed_at else null end,
+             quota_access_state = case when $11 then 'unknown' else quota_access_state end,
+             quota_evidence = case when $11 then null else quota_evidence end,
+             quota_access_observed_at = case when $11 then null else quota_access_observed_at end,
+             quota_reset_at = case when $11 then null else quota_reset_at end,
              provider_credentials_json = $7,
              credential_revision = credential_revision + 1,
              has_refresh_token = $8,
@@ -847,6 +909,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     .bind(upstream_account_id)
     .bind(update.preserve_profile)
     .bind(update.preserve_credential_state)
+    .bind(preserve_name)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| {
@@ -891,6 +954,10 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
     let updated = sqlx::query_scalar::<_, String>(
         "update provider_accounts
          set enabled = coalesce($2, enabled), concurrency_limit = case when $9 then $3 else concurrency_limit end, weight = coalesce($4, weight), updated_at = greatest(now(), updated_at),
+             (provider_quota_json, quota_observed_at) = (
+                 select provider_quota_json, quota_observed_at
+                 where quota_paused or not $5 or outbound_proxy_url is not distinct from $6
+             ),
              outbound_proxy_url = case when $5 then $6 else outbound_proxy_url end,
              outbound_proxy_id = case when $5 then $7 else outbound_proxy_id end,
              model_access_json = coalesce($8, model_access_json)
@@ -1090,6 +1157,15 @@ pub(super) async fn import_provider_accounts_in_transaction(
         if let Some(notes) = settings.notes.as_deref() {
             update_provider_account_notes_in_transaction(transaction, &unique_ids, notes).await?;
         }
+        if command.accounts.len() == 1
+            && let Some(name) = settings
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        {
+            update_provider_account_name_in_transaction(transaction, &unique_ids, name).await?;
+        }
     }
     append_admin_audit_event_in_transaction(transaction, command.audit, revision).await?;
     Ok(ProviderAccountAdminImport {
@@ -1102,10 +1178,10 @@ pub(super) async fn import_provider_accounts_in_transaction(
 pub(super) async fn rotate_provider_account_admin_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     command: RotateProviderAccount,
+    preserve_name: bool,
 ) -> StoreResult<ProviderAccountAdminRotation> {
     command.scope.validate()?;
     require_nonempty(ENTITY, "account_id", &command.profile.id)?;
-    require_nonempty(ENTITY, "name", &command.profile.name)?;
     if let Some(identity) = &command.replacement_identity {
         require_nonempty(ENTITY, "upstream_user_id", identity.upstream_user_id())?;
         if let Some(account_id) = identity.upstream_account_id() {
@@ -1131,6 +1207,7 @@ pub(super) async fn rotate_provider_account_admin_in_transaction(
         &command.profile,
         command.replacement_identity.as_ref(),
         &command.credential,
+        preserve_name,
     )
     .await?;
     // 凭据 CAS、普通设置和审计共享事务，任何设置失败都回滚凭据更新
@@ -1151,10 +1228,154 @@ pub(super) async fn rotate_provider_account_admin_in_transaction(
         if let Some(notes) = settings.notes.as_deref() {
             update_provider_account_notes_in_transaction(transaction, ids, notes).await?;
         }
+        if let Some(name) = settings.name.as_deref() {
+            update_provider_account_name_in_transaction(transaction, ids, name).await?;
+        }
     }
     append_admin_audit_event_in_transaction(transaction, command.audit, config_revision).await?;
     Ok(ProviderAccountAdminRotation {
         config_revision,
         credential_revision,
     })
+}
+
+impl PgProviderAccountRepository {
+    pub(super) async fn load_account_summaries_in_enabled_groups(
+        &self,
+        account_ids: &[String],
+        group_ids: &[AccountGroupId],
+    ) -> StoreResult<Vec<ProviderAccountSummary>> {
+        if account_ids.is_empty() || group_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let group_ids = group_ids
+            .iter()
+            .map(AccountGroupId::as_str)
+            .collect::<Vec<_>>();
+        let rows = sqlx::query(
+            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
+                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
+                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
+                    credential_observed_at, quota_access_state, quota_evidence,
+                    quota_access_observed_at, quota_reset_at,
+                    quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
+               from provider_accounts
+               left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
+                 on outbound_proxy_id = location_proxy_id
+              where id = any($1::text[]) and exists (
+                select 1 from account_group_accounts membership
+                join account_groups account_group on account_group.id = membership.account_group_id
+                where membership.provider_account_id = provider_accounts.id
+                  and account_group.enabled and account_group.id = any($2::text[])
+              ) order by id",
+        )
+        .bind(account_ids)
+        .bind(group_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|source| postgres_unavailable("load account summaries", source))?;
+        rows.into_iter().map(account_summary_from_row).collect()
+    }
+}
+
+/// 真实请求反馈与互联同步共用额度事实写入，调用方可将其并入已有事务
+pub(super) async fn write_quota_access<'e, E>(
+    executor: E,
+    account_id: &str,
+    expected_revision: Revision,
+    state: QuotaState,
+) -> StoreResult<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    require_nonempty(ENTITY, "account_id", account_id)?;
+    let observed_at = state
+        .observed_at()
+        .map(DateTime::<Utc>::from)
+        .ok_or_else(|| invalid("quota access change requires observed_at"))?;
+    let result = sqlx::query(
+        "update provider_accounts
+             set quota_access_observed_at = $3, quota_access_state = $4,
+                 quota_evidence = $5, quota_reset_at = $6,
+                 updated_at = greatest(now(), updated_at, $3)
+             where id = $1 and credential_revision = $2
+               and (quota_access_observed_at is null or quota_access_observed_at <= $3)",
+    )
+    .bind(account_id)
+    .bind(to_i64(expected_revision.get())?)
+    .bind(observed_at)
+    .bind(state.access().as_str())
+    .bind(state.evidence().map(QuotaEvidence::as_str))
+    .bind(state.reset_at().map(DateTime::<Utc>::from))
+    .execute(executor)
+    .await
+    .map_err(|source| postgres_unavailable("apply provider quota access", source))?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub(super) async fn write_quota<'e, E>(
+    executor: E,
+    account_id: &str,
+    expected_revision: Revision,
+    observation: &gateway_core::account::QuotaObservation,
+    quota: JsonObject,
+) -> StoreResult<bool>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    require_nonempty(ENTITY, "account_id", account_id)?;
+    validate_object_size("provider_quota_json", &quota, QUOTA_MAX_BYTES)?;
+    let state = observation.state;
+    let observed_at = DateTime::<Utc>::from(observation.observed_at);
+    let access_observed_at = state.observed_at().map(DateTime::<Utc>::from);
+    let merge_base = observation.quota_pause.as_ref().and_then(|d| d.merge_base);
+    let result = sqlx::query(
+        "update provider_accounts
+             set provider_quota_json = $3, quota_observed_at = $4,
+                 quota_paused = $10,
+                 plan_type = coalesce($9, plan_type),
+                 quota_access_state = case
+                   when $7::timestamptz is not null
+                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
+                   then $5 else quota_access_state end,
+                 quota_evidence = case
+                   when $7::timestamptz is not null
+                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
+                   then $6 else quota_evidence end,
+                 quota_access_observed_at = case
+                   when $7::timestamptz is not null
+                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
+                   then $7 else quota_access_observed_at end,
+                 quota_reset_at = case
+                   when $7::timestamptz is not null
+                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
+                   then $8 else quota_reset_at end,
+                 updated_at = greatest(now(), updated_at, $4, $7)
+             where id = $1 and credential_revision = $2
+               and (quota_observed_at is null or quota_observed_at <= $4)
+               and ($11::jsonb is null or (quota_settings = $11 and quota_observed_at is distinct from $4))
+               and (not $12 or quota_observed_at is not distinct from $13)",
+    )
+    .bind(account_id)
+    .bind(to_i64(expected_revision.get())?)
+    .bind(quota.as_value())
+    .bind(observed_at)
+    .bind(state.access().as_str())
+    .bind(state.evidence().map(QuotaEvidence::as_str))
+    .bind(access_observed_at)
+    .bind(state.reset_at().map(DateTime::<Utc>::from))
+    .bind(observation.plan_type.as_deref())
+    .bind(observation.quota_pause.as_ref().is_some_and(|d| d.paused))
+    .bind(
+        observation
+            .quota_pause
+            .as_ref()
+            .map(|d| sqlx::types::Json(&d.limits)),
+    )
+    .bind(merge_base.is_some())
+    .bind(merge_base.and_then(|base| base.observed_at).map(DateTime::<Utc>::from))
+    .execute(executor)
+    .await
+    .map_err(|source| postgres_unavailable("compare and swap provider quota", source))?;
+    Ok(result.rows_affected() == 1)
 }

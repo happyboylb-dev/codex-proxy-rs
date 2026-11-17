@@ -41,7 +41,7 @@ impl PgObservabilityRepository {
         self
     }
 
-    /// 从账号事实和当前冷却一次性派生 Dashboard 五态；不在 SQL 中复制状态机
+    /// 从账号事实和当前冷却一次性派生 Dashboard 状态；不在 SQL 中复制状态机
     async fn account_status_snapshot(
         &self,
         observed_at: DateTime<Utc>,
@@ -68,6 +68,9 @@ impl PgObservabilityRepository {
                 gateway_core::account::AccountStatus::Normal => {
                     metrics.normal = metrics.normal.saturating_add(1);
                     normal_accounts.push(account);
+                }
+                gateway_core::account::AccountStatus::QuotaPaused => {
+                    metrics.quota_paused = metrics.quota_paused.saturating_add(1);
                 }
                 gateway_core::account::AccountStatus::QuotaExhausted => {
                     metrics.quota_exhausted = metrics.quota_exhausted.saturating_add(1);
@@ -123,6 +126,10 @@ impl PgObservabilityRepository {
             None
         };
         Ok(admin_observability::DashboardRuntimeSlots {
+            inherited_versions: normal_accounts
+                .iter()
+                .filter_map(|account| account.quota_version.clone())
+                .collect(),
             inherited_accounts,
             overridden_slots,
             used_slots,
@@ -287,6 +294,7 @@ impl PgObservabilityRepository {
         range: ObservabilityRange,
         filter: UsageRecordFilter,
         granularity: admin_observability::Granularity,
+        include_concurrency: bool,
     ) -> StoreResult<admin_observability::UsageInsightsObservation> {
         self.query_budget
             .run(
@@ -294,8 +302,14 @@ impl PgObservabilityRepository {
                 "load usage insights snapshot",
                 |mut connection| async move {
                     let mut snapshot = analytics::AnalyticsSnapshot::new(&mut connection).await?;
-                    let (mut overview, trend, costs) = snapshot
-                        .insights(range, &filter, granularity, self.timezone)
+                    let (mut overview, trend, costs, concurrency) = snapshot
+                        .insights(
+                            range,
+                            &filter,
+                            granularity,
+                            self.timezone,
+                            include_concurrency,
+                        )
                         .await?;
                     overview.analytics = snapshot.metadata();
                     snapshot.finish().await?;
@@ -303,7 +317,32 @@ impl PgObservabilityRepository {
                         overview: admin_usage_overview(overview),
                         trend: trend.into_iter().map(admin_request_metric_point).collect(),
                         costs,
+                        concurrency,
                     })
+                },
+            )
+            .await
+    }
+
+    pub async fn usage_metric_observation(
+        &self,
+        range: ObservabilityRange,
+        filter: UsageRecordFilter,
+        granularity: admin_observability::Granularity,
+        metric: admin_observability::UsageInsightMetric,
+    ) -> StoreResult<admin_observability::UsageInsightsObservation> {
+        self.query_budget
+            .run(
+                &self.pool,
+                "load usage metric snapshot",
+                |mut connection| async move {
+                    let mut snapshot = analytics::AnalyticsSnapshot::new(&mut connection).await?;
+                    let mut observation = snapshot
+                        .metric(range, &filter, granularity, self.timezone, metric)
+                        .await?;
+                    observation.overview.analytics = snapshot.metadata();
+                    snapshot.finish().await?;
+                    Ok(observation)
                 },
             )
             .await
@@ -497,12 +536,32 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
         range: admin_observability::TimeRange,
         filter: admin_observability::UsageFilter,
         granularity: admin_observability::Granularity,
+        include_concurrency: bool,
     ) -> AdminStoreResult<admin_observability::UsageInsightsObservation> {
         self.repository
             .usage_insights_observation(
                 store_range(range).map_err(observability_error)?,
                 store_usage_filter(filter),
                 granularity,
+                include_concurrency,
+            )
+            .await
+            .map_err(observability_error)
+    }
+
+    async fn usage_metric_observation(
+        &self,
+        range: admin_observability::TimeRange,
+        filter: admin_observability::UsageFilter,
+        granularity: admin_observability::Granularity,
+        metric: admin_observability::UsageInsightMetric,
+    ) -> AdminStoreResult<admin_observability::UsageInsightsObservation> {
+        self.repository
+            .usage_metric_observation(
+                store_range(range).map_err(observability_error)?,
+                store_usage_filter(filter),
+                granularity,
+                metric,
             )
             .await
             .map_err(observability_error)

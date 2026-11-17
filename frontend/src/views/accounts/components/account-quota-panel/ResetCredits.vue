@@ -8,6 +8,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAccountResetCredits } from '../../composables/useAccountResetCredits'
 import AccountQuotaCredits from './Credits.vue'
+import QuotaActionButton from './QuotaActionButton.vue'
 import ResetCreditAutomation from './ResetCreditAutomation.vue'
 import UsageLimits from './UsageLimits.vue'
 
@@ -16,6 +17,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  accountUpdated: [account: Account]
   consumed: [accountId: string]
 }>()
 
@@ -123,20 +125,18 @@ function handleRequestConsume(creditId: string) {
 </script>
 
 <template>
-  <button
-    type="button"
-    class="inline-flex shrink-0 touch-manipulation items-center justify-center rounded-cp border-0 bg-transparent text-cp-text-secondary outline-none transition-[background-color,color,opacity,transform] duration-150 hover:bg-cp-fill-quaternary hover:text-cp-text active:bg-cp-fill-tertiary focus-visible:ring-2 focus-visible:ring-cp-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-cp-bg-container motion-safe:active:scale-[0.96] motion-reduce:transition-none"
-    :class="showTriggerCount ? 'h-cp-control-sm gap-1 px-2' : 'size-cp-control-sm'"
-    :aria-label="triggerLabel"
+  <QuotaActionButton
+    class="[&>span]:inline-flex [&>span]:items-center [&>span]:gap-1"
+    :class="showTriggerCount ? 'w-auto! px-2' : undefined"
+    :label="triggerLabel"
     :aria-pressed="panelOpen || undefined"
-    :title="triggerLabel"
     @click="panelOpen = true"
   >
     <TicketCheck class="size-3.5 shrink-0" />
     <span v-if="showTriggerCount" class="translate-y-px font-mono text-[10px] leading-none font-heavy tabular-nums">
       x{{ availableCount }}
     </span>
-  </button>
+  </QuotaActionButton>
 
   <ZDialog
     v-model="panelOpen"
@@ -146,16 +146,16 @@ function handleRequestConsume(creditId: string) {
     :show-close="!consuming" :close-on-click-modal="!consuming" :close-on-press-escape="!consuming"
   >
     <div v-if="confirmation" class="grid gap-3">
-      <section class="rounded-cp bg-cp-fill-quaternary px-4 py-3.5">
-        <p class="m-0 text-cp-xs font-heavy text-cp-text-quaternary">
+      <section class="rounded-z bg-z-fill-quaternary px-4 py-3.5">
+        <p class="m-0 text-z-xs font-heavy text-z-text-quaternary">
           {{ t('accounts.quotaReset.thisTimeUse') }}
         </p>
-        <p class="mt-1.5 mb-0 text-cp-lg leading-snug font-heavy text-cp-text">
+        <p class="mt-1.5 mb-0 text-z-lg leading-snug font-heavy text-z-text">
           {{ confirmCreditTitle }}
         </p>
         <p
           v-if="confirmation.credit"
-          class="mt-1 mb-0 font-mono text-[10px] leading-normal font-emphasis text-cp-text-quaternary"
+          class="mt-1 mb-0 font-mono text-[10px] leading-normal font-emphasis text-z-text-quaternary"
         >
           {{ confirmation.credit.expiresAtDisplay ? t('accounts.quotaReset.expires', { expiresAtDisplay: confirmation.credit.expiresAtDisplay }) : t('accounts.quotaReset.expiryHelp') }}
         </p>
@@ -163,20 +163,21 @@ function handleRequestConsume(creditId: string) {
     </div>
 
     <div v-else class="grid gap-4">
-      <section class="overflow-hidden rounded-cp bg-cp-fill-quaternary" :aria-label="t('accounts.quotaReset.currentQuota')">
+      <section class="overflow-hidden rounded-z bg-z-fill-quaternary" :aria-label="t('accounts.quotaReset.currentQuota')">
         <UsageLimits :windows="account.quota.windows" />
-        <AccountQuotaCredits :credits="account.quota.credits" />
       </section>
+
+      <AccountQuotaCredits :key="account.id" :account="account" @account-updated="emit('accountUpdated', $event)" />
 
       <ResetCreditAutomation v-if="account.capabilities.consumeResetCredit" :key="account.id" :account-id="account.id" />
 
-      <section v-if="ambiguous" class="flex items-start gap-3 rounded-cp bg-cp-warning-container px-4 py-3.5" role="status">
-        <AlertTriangle class="mt-0.5 size-4 shrink-0 text-cp-warning-on-container" />
+      <section v-if="ambiguous" class="flex items-start gap-3 rounded-z bg-z-warning-container px-4 py-3.5" role="status">
+        <AlertTriangle class="mt-0.5 size-4 shrink-0 text-z-warning-on-container" />
         <div class="min-w-0 flex-1">
-          <p class="m-0 text-cp-sm font-heavy text-cp-warning-on-container">
+          <p class="m-0 text-z-sm font-heavy text-z-warning-on-container">
             {{ t('accounts.quotaReset.operationUnconfirmed') }}
           </p>
-          <p class="mt-1 mb-0 text-cp-xs leading-normal font-emphasis text-cp-text-secondary">
+          <p class="mt-1 mb-0 text-z-xs leading-normal font-emphasis text-z-text-secondary">
             {{ t('accounts.quotaReset.confirmPrevious') }}
           </p>
         </div>
@@ -187,7 +188,7 @@ function handleRequestConsume(creditId: string) {
 
       <section class="grid gap-3" :aria-label="t('accounts.quotaReset.availableResetCards')">
         <div class="flex items-center gap-2">
-          <h3 class="m-0 min-w-0 flex-1 text-cp-sm font-heavy text-cp-text">
+          <h3 class="m-0 min-w-0 flex-1 text-z-sm font-heavy text-z-text">
             {{ t('accounts.quotaReset.availableResetCards') }}
           </h3>
           <ZTag size="small" :type="hasSnapshot && availableCount > 0 ? 'success' : 'default'" role="status">
@@ -207,11 +208,10 @@ function handleRequestConsume(creditId: string) {
           </ZIconButton>
         </div>
 
-        <div :aria-busy="loading || consuming">
-          <ZEmpty v-if="loadError" :title="t('accounts.quotaReset.resetCardLoadingFailed')" :description="t('accounts.quotaReset.refreshRequired')" size="small" surface="none" role="alert" />
+        <div v-if="!loadError" :aria-busy="loading || consuming">
           <p
-            v-else-if="loading && !hasSnapshot"
-            class="m-0 px-4 py-4 text-cp-xs font-emphasis text-cp-text-secondary"
+            v-if="loading && !hasSnapshot"
+            class="m-0 px-4 py-4 text-z-xs font-emphasis text-z-text-secondary"
             role="status"
           >
             {{ t('accounts.quotaReset.queryingAvailableResetTimes') }}
@@ -220,13 +220,13 @@ function handleRequestConsume(creditId: string) {
             <li
               v-for="credit in creditItems"
               :key="credit.id"
-              class="flex items-center gap-4 rounded-cp bg-cp-fill-quaternary px-4 py-3.5"
+              class="flex items-center gap-4 rounded-z bg-z-fill-quaternary px-4 py-3.5"
             >
               <div class="min-w-0 flex-1">
-                <p class="m-0 text-cp-sm leading-normal font-heavy wrap-anywhere text-cp-text">
+                <p class="m-0 text-z-sm leading-normal font-heavy wrap-anywhere text-z-text">
                   {{ credit.title }}
                 </p>
-                <p class="mt-1 mb-0 text-cp-xs leading-normal font-emphasis text-cp-text-secondary">
+                <p class="mt-1 mb-0 text-z-xs leading-normal font-emphasis text-z-text-secondary">
                   {{ credit.expiry }}
                 </p>
               </div>

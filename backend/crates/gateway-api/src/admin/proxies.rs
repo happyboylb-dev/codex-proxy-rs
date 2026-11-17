@@ -102,6 +102,8 @@ struct TestRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProbeRequest {
     #[serde(default)]
+    use_deployment_proxy: bool,
+    #[serde(default)]
     detect_location: bool,
     proxy_url: AccountProxyUpdate,
 }
@@ -135,6 +137,7 @@ impl From<ProxyTestResult> for ProxyTestView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyAccountView {
+    upstream: Option<super::accounts::AccountUpstreamInfoView>,
     id: String,
     name: String,
     email: Option<String>,
@@ -322,6 +325,13 @@ where
                 .items
                 .into_iter()
                 .map(|account| ProxyAccountView {
+                    upstream: account.upstream.map(|info| {
+                        super::accounts::upstream_info_view(
+                            info,
+                            chrono::Utc::now(),
+                            crate::time::TimePresenter::new(state.admin_services().timezone()),
+                        )
+                    }),
                     id: account.id,
                     name: account.name,
                     email: account.email,
@@ -529,14 +539,21 @@ async fn probe<S>(
 where
     S: SessionState + Send + Sync,
 {
-    let proxy = request
-        .proxy_url
-        .0
-        .ok_or_else(|| AdminError::bad_request("代理 URL 不能为空"))?;
+    use gateway_admin::ports::proxy::ProbeRoute;
+    let route = match (request.proxy_url.0.as_ref(), request.use_deployment_proxy) {
+        (Some(_), true) => {
+            return Err(AdminError::bad_request(
+                "指定代理地址时不能同时选择部署默认出口",
+            ));
+        }
+        (Some(proxy), false) => ProbeRoute::Proxy(proxy),
+        (None, true) => ProbeRoute::Deployment,
+        (None, false) => ProbeRoute::Direct,
+    };
     let result = state
         .admin_services()
         .proxies()
-        .probe(Some(&proxy), request.detect_location)
+        .probe(route, request.detect_location)
         .await
         .map_err(map_error)?;
     Ok(AdminResponse::new(

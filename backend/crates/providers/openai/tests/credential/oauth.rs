@@ -10,7 +10,9 @@ use gateway_admin::model::provider_credentials::{
     AuthorizationMutationTarget, AuthorizationOwnerBinding, PendingAuthorizationMutation,
 };
 use gateway_admin::model::{MutationActor, MutationContext};
-use gateway_core::account::{AccountStatus, ProviderAccountId};
+use gateway_core::account::{
+    AccountStatus, ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate,
+};
 use gateway_core::routing::ProviderKind;
 use provider_openai::credential::token_client::{
     AuthorizationCodeExchangeError, AuthorizationCodeExchanger, AuthorizationCodeGrant,
@@ -155,6 +157,13 @@ fn id_token(payload: serde_json::Value) -> String {
 async fn complete(
     id_token: String,
 ) -> Result<(CompletedCodexOAuthCredential, String, String), CodexOAuthAdminError> {
+    complete_with_name(id_token, "new OAuth account").await
+}
+
+async fn complete_with_name(
+    id_token: String,
+    name: &str,
+) -> Result<(CompletedCodexOAuthCredential, String, String), CodexOAuthAdminError> {
     let pending_store = Arc::new(PendingStore::default());
     let service = CodexOAuthAdminService::new(
         pending_store.clone(),
@@ -165,7 +174,13 @@ async fn complete(
     );
     let started = service
         .start_authorization(StartCodexOAuthAuthorization {
-            mutation: mutation(),
+            mutation: PendingAuthorizationMutation::new(
+                ProviderKind::new("openai").expect("provider"),
+                AuthorizationMutationTarget::Create {
+                    name: name.to_owned(),
+                },
+                mutation().owner_binding().clone(),
+            ),
         })
         .await
         .expect("start OAuth authorization");
@@ -203,6 +218,8 @@ async fn complete(
 
 #[tokio::test]
 async fn authorize_url_matches_the_official_desktop_parameter_contract() {
+    let wire_profile = profile();
+    let desktop_version = wire_profile.snapshot().desktop_version;
     let service = CodexOAuthAdminService::new(
         Arc::new(PendingStore::default()),
         Arc::new(Exchanger {
@@ -210,7 +227,7 @@ async fn authorize_url_matches_the_official_desktop_parameter_contract() {
         }),
         Arc::new(MemoryAccountStore::default()),
         CodexCredentialAdmin,
-        profile(),
+        wire_profile,
     );
     let started = service
         .start_authorization(StartCodexOAuthAuthorization {
@@ -311,7 +328,7 @@ async fn authorize_url_matches_the_official_desktop_parameter_contract() {
     );
     assert_eq!(
         parameters.get("codex_app_version").map(String::as_str),
-        Some("26.901.51231")
+        Some(desktop_version.as_str())
     );
     let surface_stable_id = parameters
         .get("source_surface_stable_id")
@@ -403,7 +420,7 @@ async fn separate_new_authorizations_use_distinct_surface_stable_ids() {
 }
 
 #[tokio::test]
-async fn repeated_reauthorization_derives_the_same_surface_id_for_one_account() {
+async fn repeated_reauthorization_preserves_surface_id_with_a_cleared_name() {
     let store = Arc::new(MemoryAccountStore::default());
     store
         .seed_oauth_credential(ImportCodexOAuthCredential {
@@ -416,6 +433,15 @@ async fn repeated_reauthorization_derives_the_same_surface_id_for_one_account() 
         })
         .await;
     let account_id = ProviderAccountId::new("acct_surface_reauth").expect("account id");
+    store
+        .update_account(ProviderAccountUpdate {
+            account_id: account_id.clone(),
+            name: String::new(),
+            email: Some("reauthorize@example.com".to_owned()),
+            plan_type: None,
+        })
+        .await
+        .unwrap();
     let mut surface_ids = Vec::new();
     for request_id in ["surface-reauth-first", "surface-reauth-second"] {
         let service = CodexOAuthAdminService::new(
@@ -450,6 +476,106 @@ async fn repeated_reauthorization_derives_the_same_surface_id_for_one_account() 
     }
 
     assert_eq!(surface_ids[0], surface_ids[1]);
+}
+
+#[tokio::test]
+async fn reauthorization_binds_the_selected_slot_to_the_new_oauth_account() {
+    use secrecy::ExposeSecret;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let account_id = ProviderAccountId::new("acct_reauth").unwrap();
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: account_id.to_string(),
+            name: "local label".into(),
+            secret: secret("original-access"),
+            verified_account: account_profile("workspace-a"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let pending = Arc::new(PendingStore::default());
+    let service = CodexOAuthAdminService::new(
+        pending.clone(),
+        Arc::new(Exchanger {
+            id_token: id_token(serde_json::json!({
+                "email": "b@example.com",
+                "https://api.openai.com/auth": {
+                    "chatgpt_user_id": "user-b",
+                    "chatgpt_account_id": "workspace-b",
+                    "chatgpt_plan_type": "plus"
+                }
+            })),
+        }),
+        store,
+        CodexCredentialAdmin,
+        profile(),
+    );
+    let started = service
+        .start_authorization(StartCodexOAuthAuthorization {
+            mutation: reauthorization_mutation(account_id.clone(), "reauth-request"),
+        })
+        .await
+        .unwrap();
+    let state = pending
+        .pending
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .state
+        .clone();
+    let completed = service
+        .complete_authorization(CompleteCodexOAuthAuthorization {
+            owner_ref: "test-owner".into(),
+            flow_id: started.flow_id,
+            callback_url: SecretString::from(format!(
+                "http://127.0.0.1:1455/auth/callback?code=browser&state={}",
+                state.expose_secret()
+            )),
+        })
+        .await
+        .unwrap();
+    let CompletedCodexOAuthCredential::Reauthorize(rotation) = completed.credential else {
+        panic!("expected reauthorization")
+    };
+    let identity = rotation.replacement_identity.unwrap();
+    assert_eq!(identity.upstream_user_id(), "user-b");
+    assert_eq!(identity.upstream_account_id(), Some("workspace-b"));
+    assert_eq!(rotation.profile.account_id, account_id);
+    assert_eq!(rotation.profile.name, "local label");
+    assert_eq!(rotation.profile.email.as_deref(), Some("b@example.com"));
+    assert_eq!(rotation.profile.plan_type.as_deref(), Some("plus"));
+    let credential = rotation.credential.into_parts();
+    assert!(!credential.preserve_profile);
+    let runtime = CodexCredentialCodec::decode(&credential.credential).unwrap();
+    assert!(runtime.principal.is_none());
+    assert_eq!(
+        runtime
+            .authentication
+            .oauth()
+            .unwrap()
+            .access_token
+            .expose_secret(),
+        "access-token-from-upstream"
+    );
+}
+
+#[tokio::test]
+async fn first_exchange_preserves_optional_local_name_and_upstream_email() {
+    for name in ["", "My account"] {
+        let (credential, _, _) = complete_with_name(
+            id_token(serde_json::json!({ "email": "identity@example.com" })),
+            name,
+        )
+        .await
+        .expect("complete authorization with optional name");
+        let CompletedCodexOAuthCredential::Create(account) = credential else {
+            panic!("expected account creation");
+        };
+        assert_eq!(account.account.name(), name);
+        assert_eq!(account.account.email(), Some("identity@example.com"));
+    }
 }
 
 #[tokio::test]
@@ -526,5 +652,5 @@ async fn first_exchange_permits_missing_identity_claims_but_requires_a_parseable
     let error = complete("header.not-base64.signature".to_owned())
         .await
         .expect_err("official local payload parsing rejects malformed id tokens");
-    assert_eq!(error, CodexOAuthAdminError::TokenRejected);
+    assert!(matches!(error, CodexOAuthAdminError::TokenRejected));
 }

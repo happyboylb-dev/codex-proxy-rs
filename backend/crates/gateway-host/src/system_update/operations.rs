@@ -5,7 +5,7 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use gateway_admin::model::system::{
     SystemOperationAccepted, SystemOperationKind, SystemUpdateChannel as UpdateChannel,
-    SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
+    SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
 };
 use gateway_admin::ports::system::{
     SystemOperationErrorKind, SystemOperations, SystemRestartPreflight, SystemUpdateCandidate,
@@ -16,22 +16,21 @@ use serde::Deserialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
 
 use super::archive::extract_release;
-use super::download::{
-    MAX_CHECKSUM_SIZE, MAX_DOWNLOAD_SIZE, download_file, format_bytes, verify_checksum,
-};
+use super::discovery::ReleaseCache;
+use super::download::{download_file, fetch_expected_checksum, format_bytes, verify_checksum};
 use super::events::UpdateEvents;
 use super::installation::{OFFICIAL_PLUGIN_MANIFEST, ReleaseFiles};
 use super::process::spawn_replacement;
 use super::release::{
-    GitHubRelease, ReleaseCache, base_update_detail, confirmed_target, detail_from_release,
-    fetch_latest, select_archive, update_policy, validate_update_target, version_channel,
+    GitHubRelease, base_update_detail, confirmed_target, update_policy, validate_update_target,
+    version_channel,
 };
 use super::state::{
     OperationFileLock, UpdateOperation, UpdateTempDir, finish, operation_id, read_status,
     reconcile_installation, recover_interrupted, set_running,
 };
 use super::swap::{replace_release_files, rollback_official_plugins_dir, rollback_release};
-use super::{OperationError, SystemUpdateConfig, conflict, internal, invalid, upstream};
+use super::{OperationError, SystemUpdateConfig, conflict, internal, invalid};
 
 const MAX_OFFICIAL_PLUGIN_MANIFEST_SIZE: u64 = 256 * 1024;
 
@@ -41,9 +40,16 @@ pub struct ProcessSystemOperations {
     cancellation: CancellationToken,
     events: Arc<UpdateEvents>,
     config: Arc<SystemUpdateConfig>,
-    operation_lock: Arc<AsyncMutex<Option<OperationFileLock>>>,
+    operation_lock: Arc<AsyncMutex<Option<RestartGuard>>>,
     release_cache: Arc<ReleaseCache>,
     running_files: Arc<Result<ReleaseFiles, OperationError>>,
+    diagnostics: super::diagnostics::Diagnostics,
+}
+
+struct RestartGuard {
+    // 字段按声明顺序释放，先移除更新锁，再通知替换进程开始启动
+    _file_lock: OperationFileLock,
+    _replacement_input: Option<std::process::ChildStdin>,
 }
 
 impl ProcessSystemOperations {
@@ -62,13 +68,22 @@ impl ProcessSystemOperations {
             operation_lock: Arc::new(AsyncMutex::new(None)),
             release_cache: Arc::new(ReleaseCache::default()),
             running_files,
+            diagnostics: super::diagnostics::Diagnostics::default(),
         }
     }
 
-    fn lock_operation(&self) -> Result<OwnedMutexGuard<Option<OperationFileLock>>, OperationError> {
+    /// Store 就绪后绑定受控诊断端口，不改变 Host 的初始化顺序
+    pub fn set_diagnostics(
+        &self,
+        diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
+    ) {
+        self.diagnostics.bind(diagnostics);
+    }
+
+    fn lock_operation(&self) -> Result<OwnedMutexGuard<Option<RestartGuard>>, OperationError> {
         let operation = Arc::clone(&self.operation_lock)
             .try_lock_owned()
-            .map_err(|_| conflict("system operation is already running"))?;
+            .map_err(|_| conflict("已有系统操作正在执行"))?;
         if operation.is_some() {
             return Err(conflict("服务正在重启"));
         }
@@ -95,7 +110,7 @@ impl ProcessSystemOperations {
         let selected = self.resolve_channel(channel)?;
         if let Err(error) = validate_update_target(&self.config.version, &target, selected) {
             self.events
-                .error_terminal(None, Some("preflight"), error.to_string());
+                .error_terminal(None, Some("preflight"), error.message().to_owned());
             return Err(error);
         }
         let status = self.reconcile_installation()?;
@@ -109,6 +124,7 @@ impl ProcessSystemOperations {
             &target,
             &self.config.version,
             file_lock,
+            self.diagnostics.clone(),
         )?;
         let accepted = SystemOperationAccepted::Update {
             operation_id: operation_id.clone(),
@@ -125,7 +141,18 @@ impl ProcessSystemOperations {
                 () = service.cancellation.cancelled() => Err(conflict("服务关闭，更新已中断")),
                 result = service.perform_update_inner(&target, selected, &operation_id, preflight.as_ref()) => result,
             };
-            if let Err(error) = operation.complete(&result) {
+            let completion = operation.complete(&result);
+            if let Err(error) = &result {
+                service
+                    .diagnostics
+                    .record("install", Some(&operation_id), error)
+                    .await;
+            }
+            if let Err(error) = completion {
+                service
+                    .diagnostics
+                    .record("persist_update_status", Some(&operation_id), &error)
+                    .await;
                 tracing::warn!(error = %error, "系统更新终态落盘失败");
                 return;
             }
@@ -138,7 +165,7 @@ impl ProcessSystemOperations {
                 Err(error) => service.events.error_terminal(
                     Some(&operation_id),
                     Some("failed"),
-                    error.to_string(),
+                    error.message().to_owned(),
                 ),
             }
         }));
@@ -152,31 +179,15 @@ impl ProcessSystemOperations {
         operation_id: &str,
         preflight: &dyn SystemUpdatePreflight,
     ) -> Result<ReleaseFiles, OperationError> {
-        let repository = self
-            .config
-            .update_repository
-            .as_deref()
-            .ok_or_else(|| conflict("update repository is not configured"))?;
         self.events.info(
             Some(operation_id),
             Some("release"),
             "正在获取最新 Release 信息",
         );
-        let release = fetch_latest(
-            &self.config.github_api_base,
-            repository,
-            &self.config.version,
-            channel,
-        )
-        .await?
-        .ok_or_else(|| conflict("当前发行通道没有可用更新"))?;
-        let detail = detail_from_release(&self.config, &release, channel);
-        if detail.latest_version != target {
-            return Err(conflict("远端最新版本已变化，请重新确认"));
-        }
-        if !detail.has_update {
-            return Err(conflict("当前没有可用更新"));
-        }
+        let release = self
+            .release_cache
+            .install(&self.config, channel, target, &self.diagnostics)
+            .await?;
         self.events.info(
             Some(operation_id),
             Some("prepare"),
@@ -198,7 +209,7 @@ impl ProcessSystemOperations {
             Some("asset"),
             "正在选择匹配当前平台的更新包",
         );
-        let archive = select_archive(release, version)?;
+        let (archive, checksum) = release.install_assets(version, &self.config.github_api_base)?;
         self.events.info(
             Some(operation_id),
             Some("asset"),
@@ -210,25 +221,24 @@ impl ProcessSystemOperations {
         );
         self.events
             .info(Some(operation_id), Some("verify"), "正在校验更新资源");
-        if archive.size == 0 || archive.size > MAX_DOWNLOAD_SIZE {
-            return Err(invalid("release archive size is invalid"));
-        }
-        let checksum = release
-            .assets
-            .iter()
-            .find(|asset| asset.name == "checksums.txt")
-            .ok_or_else(|| upstream("release checksums.txt is required"))?;
-        if checksum.size == 0 || checksum.size > MAX_CHECKSUM_SIZE {
-            return Err(invalid("release checksum size is invalid"));
-        }
-        self.events
-            .info(Some(operation_id), Some("prepare"), "正在创建临时更新目录");
+        self.events.info(
+            Some(operation_id),
+            Some("prepare"),
+            "正在获取更新包的 SHA-256 校验值",
+        );
+        let expected_checksum = fetch_expected_checksum(
+            &archive.name,
+            &checksum.browser_download_url,
+            checksum.size,
+            &self.config.github_api_base,
+        )
+        .await?;
         fs::create_dir_all(&self.config.update_temp_dir)
-            .map_err(|error| internal(format!("failed to prepare update temp dir: {error}")))?;
+            .map_err(|error| internal("无法创建更新临时目录").with_source(error))?;
         let temp_root = fs::canonicalize(&self.config.update_temp_dir)
-            .map_err(|error| internal(format!("failed to resolve update temp dir: {error}")))?;
+            .map_err(|error| internal("无法确定更新临时目录位置").with_source(error))?;
         let temp = UpdateTempDir::create(&temp_root)?;
-        let archive_path = temp.path().join(&archive.name);
+        let archive_path = temp.path().join("release.tar.gz");
         self.events
             .info(Some(operation_id), Some("download"), "开始下载更新包");
         download_file(
@@ -244,14 +254,8 @@ impl ProcessSystemOperations {
             .success(Some(operation_id), Some("download"), "更新包下载完成");
         self.events
             .info(Some(operation_id), Some("checksum"), "正在校验 checksum");
-        verify_checksum(
-            &archive_path,
-            &archive.name,
-            &checksum.browser_download_url,
-            checksum.size,
-            &self.config.github_api_base,
-        )
-        .await?;
+        // 安装包是最后一项远端资源，后续只使用已经固定的目标和校验值
+        verify_checksum(&archive_path, &expected_checksum)?;
         self.events
             .success(Some(operation_id), Some("checksum"), "checksum 校验通过");
         self.events
@@ -283,7 +287,7 @@ impl ProcessSystemOperations {
             self.config.web_dist_dir()?,
             extracted,
         )?;
-        let mut applied = AppliedReleaseGuard::new(&self.config);
+        let mut applied = AppliedReleaseGuard::new(&self.config, &self.diagnostics);
         let applied_manifest = read_release_manifest(&self.config.official_plugins_dir()?)?;
         if applied_manifest.as_ref() != release_manifest.as_ref() {
             return Err(applied.rollback(conflict("已应用的更新候选与预检候选不一致")));
@@ -340,7 +344,10 @@ impl ProcessSystemOperations {
 #[async_trait]
 impl SystemOperations for ProcessSystemOperations {
     async fn version(&self) -> Result<SystemVersion, OperationError> {
-        let detail = self.update_detail(false, None).await?;
+        let detail = self
+            .release_cache
+            .local(&self.config, self.resolve_channel(None)?)
+            .await;
         Ok(SystemVersion {
             version: self.config.version.clone(),
             git_sha: self.config.git_sha.clone(),
@@ -358,13 +365,13 @@ impl SystemOperations for ProcessSystemOperations {
 
     async fn update_detail(
         &self,
-        refresh: bool,
+        check: SystemUpdateCheck,
         channel: Option<UpdateChannel>,
     ) -> Result<SystemUpdateDetail, OperationError> {
         let channel = self.resolve_channel(channel)?;
         match self
             .release_cache
-            .detail(&self.config, refresh, channel)
+            .detail(&self.config, channel, check, &self.diagnostics)
             .await
         {
             Ok(detail) => Ok(detail),
@@ -372,7 +379,7 @@ impl SystemOperations for ProcessSystemOperations {
                 &self.config,
                 channel,
                 self.config.update_support_error(),
-                Some(error.to_string()),
+                Some(&error),
             )),
         }
     }
@@ -454,7 +461,7 @@ impl SystemOperations for ProcessSystemOperations {
         )?;
         let result = match rollback_release(&self.config) {
             Ok(()) => {
-                let mut applied = AppliedReleaseGuard::new(&self.config);
+                let mut applied = AppliedReleaseGuard::new(&self.config, &self.diagnostics);
                 let result = match read_release_manifest(&self.config.official_plugins_dir()?) {
                     Ok(manifest) if manifest.as_ref() == release_manifest.as_ref() => {
                         preflight.confirm_revision(plugin_revision).await
@@ -478,24 +485,28 @@ impl SystemOperations for ProcessSystemOperations {
             SystemOperationKind::Rollback,
             None,
             None,
-            result.as_ref().err().map(ToString::to_string),
+            result
+                .as_ref()
+                .err()
+                .map(|error| error.message().to_owned()),
         )?;
         match &result {
             Ok(()) => self.events.success_terminal(
                 Some(&operation_id),
                 Some("done"),
-                "previous release restored",
+                "上一版本已恢复，请重启服务",
             ),
-            Err(error) => {
-                self.events
-                    .error_terminal(Some(&operation_id), Some("failed"), error.to_string())
-            }
+            Err(error) => self.events.error_terminal(
+                Some(&operation_id),
+                Some("failed"),
+                error.message().to_owned(),
+            ),
         }
         drop(file_lock);
         result?;
         Ok(SystemOperationAccepted::Rollback {
             operation_id,
-            message: "回滚完成，请重启服务。".to_owned(),
+            message: "回滚完成，请重启服务".to_owned(),
             need_restart: true,
         })
     }
@@ -513,7 +524,7 @@ impl SystemOperations for ProcessSystemOperations {
         // 载入半成品产物
         let mut operation = self.lock_operation()?;
         if !self.config.self_restart_enabled {
-            return Err(conflict("self restart is disabled"));
+            return Err(conflict("当前部署未启用在线重启"));
         }
         let file_lock = OperationFileLock::acquire(&self.config.update_lock_file)?;
         let candidate = self.installed_restart_candidate()?;
@@ -530,15 +541,17 @@ impl SystemOperations for ProcessSystemOperations {
         {
             return Err(conflict("重启检查期间安装文件已变化，请重新确认"));
         }
-        let message = if self.config.deployment_mode == "docker" {
-            "已安排进程内重启"
+        let (message, replacement_input) = if self.config.deployment_mode == "docker" {
+            ("已安排进程内重启", None)
         } else {
-            spawn_replacement(&self.config)?;
-            "已安排自重启"
+            ("已安排自重启", spawn_replacement(&self.config)?)
         };
         let operation_id = operation_id("restart");
         // 受理后直到旧服务释放，保留重启状态和跨进程锁；延迟关闭只用于送达响应
-        *operation = Some(file_lock);
+        *operation = Some(RestartGuard {
+            _file_lock: file_lock,
+            _replacement_input: replacement_input,
+        });
         let cancellation = self.cancellation.clone();
         drop(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -555,36 +568,40 @@ impl SystemOperations for ProcessSystemOperations {
 fn read_release_manifest(directory: &Path) -> Result<Arc<[u8]>, OperationError> {
     let path = directory.join(OFFICIAL_PLUGIN_MANIFEST);
     let metadata = fs::symlink_metadata(&path)
-        .map_err(|error| invalid(format!("official plugin manifest is unavailable: {error}")))?;
+        .map_err(|error| invalid("无法访问官方插件发行清单").with_source(error))?;
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-        return Err(invalid("official plugin manifest is not a regular file"));
+        return Err(invalid("官方插件发行清单必须是普通文件"));
     }
     if metadata.len() == 0 || metadata.len() > MAX_OFFICIAL_PLUGIN_MANIFEST_SIZE {
-        return Err(invalid("official plugin manifest size is invalid"));
+        return Err(invalid("官方插件发行清单大小无效或超出限制"));
     }
     fs::read(path)
         .map(Arc::<[u8]>::from)
-        .map_err(|error| invalid(format!("official plugin manifest cannot be read: {error}")))
+        .map_err(|error| invalid("无法读取官方插件发行清单").with_source(error))
 }
 
 fn restore_applied_release(config: &SystemUpdateConfig, cause: OperationError) -> OperationError {
     match rollback_release(config) {
         Ok(()) => cause,
-        Err(error) => internal(format!(
-            "release verification failed and restoring the previous files failed: {error}"
-        )),
+        Err(error) => internal("更新校验失败，且无法恢复原文件")
+            .with_source(gateway_core::error::ErrorSource::new(cause).with_cleanup(error)),
     }
 }
 
 struct AppliedReleaseGuard<'a> {
     config: &'a SystemUpdateConfig,
+    diagnostics: &'a super::diagnostics::Diagnostics,
     armed: bool,
 }
 
 impl<'a> AppliedReleaseGuard<'a> {
-    const fn new(config: &'a SystemUpdateConfig) -> Self {
+    const fn new(
+        config: &'a SystemUpdateConfig,
+        diagnostics: &'a super::diagnostics::Diagnostics,
+    ) -> Self {
         Self {
             config,
+            diagnostics,
             armed: true,
         }
     }
@@ -605,6 +622,8 @@ impl Drop for AppliedReleaseGuard<'_> {
             && let Err(error) = rollback_release(self.config)
         {
             tracing::error!(error = %error, "系统发行物临界区取消后的恢复失败");
+            self.diagnostics
+                .record_on_drop("restore_cancelled_installation", None, error);
         }
     }
 }

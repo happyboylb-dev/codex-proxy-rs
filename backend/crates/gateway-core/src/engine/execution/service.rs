@@ -62,15 +62,16 @@ use crate::{
     policy::{ClientApiKeyId, ClientPolicy},
     provider_ports::{ProviderSessionAffinityPort, ProviderStoreErrorKind},
     routing::{
-        FrozenAccountScope, ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId,
-        RoutingContext, RuntimeSnapshot, UpstreamModelId, request_settings::RequestSettings,
+        FrozenAccountScope, ProviderCatalogUnavailable, ProviderModelContent,
+        PublicModelDescriptor, PublicModelId, RoutingContext, RuntimeSnapshot, UpstreamModelId,
+        request_settings::RequestSettings,
     },
     runtime::{RuntimeSnapshotHandle, RuntimeSnapshotPublisher},
 };
 use futures::{FutureExt as _, future::BoxFuture, pin_mut, select_biased};
 use futures_timer::Delay;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
     time::{Instant, SystemTime},
 };
@@ -92,6 +93,7 @@ pub struct DefaultExecutionService {
     frontend_authentication: Option<FrontendAuthenticationExtensionIndex>,
     session_affinity: Option<Arc<dyn ProviderSessionAffinityPort>>,
     client_retry: Option<Arc<dyn crate::engine::client_retry::ClientRetryStore>>,
+    account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
     snapshot_refresh: Option<Arc<RuntimeSnapshotPublisher>>,
     active_requests: ActiveRequestRegistry,
 }
@@ -123,6 +125,7 @@ impl DefaultExecutionService {
             frontend_authentication: None,
             session_affinity: None,
             client_retry: None,
+            account_error_protection: None,
             snapshot_refresh: None,
             active_requests: Arc::default(),
         }
@@ -131,6 +134,15 @@ impl DefaultExecutionService {
     #[must_use]
     pub fn with_budget(mut self, budget: Arc<dyn ClientBudgetPort>) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    #[must_use]
+    pub fn with_account_error_protection(
+        mut self,
+        store: Arc<dyn crate::provider_ports::ProviderCooldownPort>,
+    ) -> Self {
+        self.account_error_protection = Some(store);
         self
     }
 
@@ -322,7 +334,7 @@ impl DefaultExecutionService {
         let authentication = client.authentication.clone().ok_or_else(|| {
             GatewayError::new(
                 GatewayErrorKind::Internal,
-                "bound execution identity cannot enter the public start path",
+                "Bound execution identity cannot enter the public start path.",
             )
         })?;
         let authentication = match client.settings.clone() {
@@ -399,23 +411,7 @@ impl DefaultExecutionService {
         started_at: SystemTime,
         request_id: Option<ModelRequestId>,
     ) -> Result<StartedExecution, GatewayError> {
-        crate::engine::image_generation::check_image_generation(
-            authorization.account_scope.allows_image_generation(),
-            &request.operation,
-        )?;
         let request_id = request_id.map_or_else(new_request_id, Ok)?;
-        if authorization.cancellation.is_cancelled() {
-            return Err(GatewayError::new(
-                GatewayErrorKind::Cancelled,
-                "parent request was cancelled",
-            ));
-        }
-        if authorization.deadline_at.is_elapsed() {
-            return Err(GatewayError::new(
-                GatewayErrorKind::Timeout,
-                "request deadline elapsed",
-            ));
-        }
         let account_group_ids = authorization
             .account_scope
             .routing_snapshot()
@@ -482,6 +478,22 @@ impl DefaultExecutionService {
         let budget_key_id = request.client.policy.key_id().clone();
         let mut entered_execution = false;
         let result = async {
+            crate::engine::image_generation::check_image_generation(
+                authorization.account_scope.allows_image_generation(),
+                &request.operation,
+            )?;
+            if authorization.cancellation.is_cancelled() {
+                return Err(GatewayError::new(
+                    GatewayErrorKind::Cancelled,
+                    "Parent request was cancelled.",
+                ));
+            }
+            if authorization.deadline_at.is_elapsed() {
+                return Err(GatewayError::new(
+                    GatewayErrorKind::Timeout,
+                    "Request deadline elapsed.",
+                ));
+            }
             if request_policy.is_some() {
                 start_guard = Some(self.prepare_execution_start(&request, &request_id, &mut authorization).await?);
             }
@@ -490,7 +502,7 @@ impl DefaultExecutionService {
                 if !authorization.account_scope.provider_kinds().contains(&provider) {
                     return Err(GatewayError::new(
                         GatewayErrorKind::PolicyDenied,
-                        "nested provider is outside the frozen account scope",
+                        "Nested provider is outside the frozen account scope.",
                     ));
                 }
                 routing_context.required_provider = Some(provider);
@@ -521,21 +533,21 @@ impl DefaultExecutionService {
                             .map_err(|_| {
                                 GatewayError::new(
                                     GatewayErrorKind::Internal,
-                                    "model routing policy failed",
+                                    "Model routing policy failed.",
                                 )
                             })? {
                             ModelRouteDecision::Unhandled => {}
                             ModelRouteDecision::Reject => {
                                 return Err(GatewayError::new(
                                     GatewayErrorKind::PolicyDenied,
-                                    "model routing policy rejected the request",
+                                    "Model routing policy rejected the request.",
                                 ));
                             }
                             ModelRouteDecision::Route { provider, model } => {
                                 if provider.is_none() && model.is_none() {
                                     return Err(GatewayError::new(
                                         GatewayErrorKind::Internal,
-                                        "model routing policy returned an empty target",
+                                        "Model routing policy returned an empty target.",
                                     ));
                                 }
                                 if let Some(provider) = provider {
@@ -550,7 +562,7 @@ impl DefaultExecutionService {
                                     {
                                         return Err(GatewayError::new(
                                             GatewayErrorKind::PolicyDenied,
-                                            "model routing policy exceeded the frozen provider scope",
+                                            "Model routing policy exceeded the frozen provider scope.",
                                         ));
                                     }
                                     target_context.required_provider = Some(provider);
@@ -590,26 +602,26 @@ impl DefaultExecutionService {
                             Err(error)
                                 if error.kind() == NativeContinuationStoreErrorKind::OwnershipMismatch =>
                             {
-                                return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "continuation does not belong to this client API key"));
+                                return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation does not belong to this client API key."));
                             }
                             Err(error) => {
                                 tracing::warn!(request_id = request_id.as_str(), %error, "Continuation affinity 记录无效，已拒绝续接");
-                                return Err(GatewayError::new(GatewayErrorKind::Internal, "continuation state is invalid"));
+                                return Err(GatewayError::new(GatewayErrorKind::Internal, "Continuation state is invalid."));
                             }
                         },
                         _ = timeout => None,
                     };
                     Some(match pin {
                         Some(pin) if !pin.matches_client(request.client.policy.key_id()) => {
-                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "continuation does not belong to this client API key"));
+                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation does not belong to this client API key."));
                         }
                         Some(pin) if !authorization.account_scope.allows(pin.account()) => {
-                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "continuation account is outside the client account scope"));
+                            return Err(GatewayError::new(GatewayErrorKind::PolicyDenied, "Continuation account is outside the client account scope."));
                         }
                         Some(pin)
                             if !plan.candidates().iter().any(|candidate| candidate.provider() == pin.provider()) =>
                         {
-                            return Err(GatewayError::new(GatewayErrorKind::NoAvailableProvider, "continuation provider is not available"));
+                            return Err(GatewayError::new(GatewayErrorKind::NoAvailableProvider, "Continuation provider is not available."));
                         }
                         Some(pin) => {
                             attach_continuation_session_state(&mut request.operation, &pin);
@@ -668,7 +680,7 @@ impl DefaultExecutionService {
                 request_id = request_id.as_str(),
                 key_id = budget_key_id.as_str(),
                 failure_kind = error.kind().as_str(),
-                "请求在路由或准入阶段被拒绝"
+                "请求在执行前被拒绝"
             );
             let rejection = crate::engine::EntryRejection {
                 request_id: request_id.clone(),
@@ -712,12 +724,11 @@ impl DefaultExecutionService {
         request_id: &ModelRequestId,
         authorization: &mut AuthorizedExecution,
     ) -> Result<ExecutionStartGuard, GatewayError> {
-        let concurrency_wait_budget = ConcurrencyWaitBudget::default();
         let (admission, admission_decision_ms) = if authorization.nested.is_some() {
             let permit = authorization.nested_permit.take().ok_or_else(|| {
                 GatewayError::new(
                     GatewayErrorKind::Internal,
-                    "nested execution admission is unavailable",
+                    "Nested execution admission is unavailable.",
                 )
             })?;
             (ExecutionAdmission::Nested(permit), None)
@@ -729,7 +740,6 @@ impl DefaultExecutionService {
                     request_id,
                     authorization.deadline_at,
                     authorization.cancellation.clone(),
-                    &concurrency_wait_budget,
                 )
                 .await?;
             let admission = if let Some(permit) = authorization.nested_permit.take() {
@@ -762,7 +772,6 @@ impl DefaultExecutionService {
         Ok(ExecutionStartGuard {
             admission,
             active_request,
-            concurrency_wait_budget,
             admission_decision_ms,
         })
     }
@@ -790,19 +799,40 @@ impl DefaultExecutionService {
         let ExecutionStartGuard {
             admission,
             active_request,
-            concurrency_wait_budget,
             admission_decision_ms,
         } = start_guard;
-        let observation = plan
-            .candidates()
-            .first()
-            .map_or_else(Default::default, |candidate| {
-                providers.request_observation(
-                    candidate.provider(),
-                    &operation,
-                    client.policy.key_id(),
-                )
+        let observation_provider = match &target {
+            ExecutionTarget::ProviderEndpoint { provider, .. } => Some(provider),
+            ExecutionTarget::Model(_) => plan
+                .candidates()
+                .iter()
+                .find(|candidate| {
+                    operation
+                        .provider_session_state(candidate.provider().as_str())
+                        .is_some_and(|state| state.extension_owner().is_none())
+                })
+                .or_else(|| plan.candidates().first())
+                .map(|candidate| candidate.provider()),
+        };
+        let provider_observation =
+            observation_provider.map_or_else(Default::default, |candidate| {
+                providers.request_observation(candidate, &operation, client.policy.key_id())
             });
+        // 纯协议事实不依赖候选顺序，Provider 仅补充所属会话的旧配置和恢复关联
+        let observation = match &operation {
+            Operation::Generate(request) => {
+                let payload = request.protocol_payload();
+                gateway_protocol::request::request_observation(
+                    payload.protocol(),
+                    payload.body(),
+                    payload.context(),
+                    provider_observation
+                        .previous_reasoning_effort_override
+                        .as_deref(),
+                )
+            }
+            _ => Default::default(),
+        };
         let (request_kind, subagent_kind) = if let Some(nested) = authorization.nested.as_ref() {
             (
                 Some("plugin_child_model".to_owned()),
@@ -835,7 +865,9 @@ impl DefaultExecutionService {
             operation: operation.kind(),
             endpoint: metadata.endpoint,
             client_transport: metadata.transport.as_str().to_owned(),
-            requested_model: target.into_public_model().or(observation.requested_model),
+            requested_model: target
+                .into_public_model()
+                .or(provider_observation.requested_model),
             client_ip: metadata.client_ip,
             user_agent: metadata.user_agent,
             reasoning_effort: observation.reasoning_effort,
@@ -843,13 +875,16 @@ impl DefaultExecutionService {
             request_kind,
             subagent_kind,
             compact: observation.compact,
-            continuation: observation.continuation,
+            continuation: provider_observation.continuation,
             image_generation_requested: operation.image_generation_requested(),
             admission_decision_ms,
             started_at,
             deadline_at: authorization.deadline_at,
         };
         let mut engine = GatewayEngine::new(self.observations.clone(), providers);
+        if let Some(store) = &self.account_error_protection {
+            engine = engine.with_account_error_protection(Arc::clone(store));
+        }
         // 插件内部调用不共享外部客户端的失败轮次，探测另走 transient engine
         if authorization.nested.is_none()
             && authorization.bound.is_none()
@@ -869,7 +904,7 @@ impl DefaultExecutionService {
             )
             .await
         {
-            Ok(core) => core.with_concurrency_wait_budget(concurrency_wait_budget),
+            Ok(core) => core,
             Err(error) => {
                 if let Some(budget) = &self.budget {
                     settle_budget(
@@ -939,19 +974,19 @@ impl DefaultExecutionService {
             .ok_or_else(|| {
                 GatewayError::new(
                     GatewayErrorKind::PolicyDenied,
-                    "parent model request is not active",
+                    "Parent model request is not active.",
                 )
             })?;
         if authority.cancellation.is_cancelled() {
             return Err(GatewayError::new(
                 GatewayErrorKind::Cancelled,
-                "parent request was cancelled",
+                "Parent request was cancelled.",
             ));
         }
         if authority.deadline_at.is_elapsed() {
             return Err(GatewayError::new(
                 GatewayErrorKind::Timeout,
-                "parent request deadline elapsed",
+                "Parent request deadline elapsed.",
             ));
         }
         Ok(authority)
@@ -975,7 +1010,7 @@ impl DefaultExecutionService {
         if parent.extension_scope.len() >= ExtensionCallScope::MAXIMUM_DEPTH {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
-                "nested model execution depth is exhausted",
+                "Nested model execution depth is exhausted.",
             ));
         }
         let extension_scope = parent
@@ -984,7 +1019,7 @@ impl DefaultExecutionService {
             .ok_or_else(|| {
                 GatewayError::new(
                     GatewayErrorKind::PolicyDenied,
-                    "recursive plugin model execution is not allowed",
+                    "Recursive plugin model execution is not allowed.",
                 )
             })?;
         let (account_scope, required_provider) = restrict_model_execution_scope(
@@ -1043,7 +1078,7 @@ impl DefaultExecutionService {
             refresh.refresh().await.map_err(|_| {
                 GatewayError::new(
                     GatewayErrorKind::Internal,
-                    "current runtime snapshot is unavailable",
+                    "Gateway configuration is unavailable.",
                 )
             })?;
         }
@@ -1054,7 +1089,7 @@ impl DefaultExecutionService {
             .map_err(|_| {
                 GatewayError::new(
                     GatewayErrorKind::Internal,
-                    "current runtime snapshot is unavailable",
+                    "Gateway configuration is unavailable.",
                 )
             })?;
         let policy = snapshot
@@ -1063,11 +1098,14 @@ impl DefaultExecutionService {
             .ok_or_else(|| {
                 GatewayError::new(
                     GatewayErrorKind::Unauthorized,
-                    "client API key no longer exists",
+                    "Client API key no longer exists.",
                 )
             })?;
         policy.authorize().map_err(|_| {
-            GatewayError::new(GatewayErrorKind::PolicyDenied, "client API key is disabled")
+            GatewayError::new(
+                GatewayErrorKind::PolicyDenied,
+                "Client API key is disabled.",
+            )
         })?;
         Ok(AuthenticatedClient {
             policy: match &settings {
@@ -1098,13 +1136,13 @@ impl DefaultExecutionService {
         if cancellation.is_cancelled() {
             return Err(GatewayError::new(
                 GatewayErrorKind::Cancelled,
-                "bound plugin invocation was cancelled",
+                "Bound plugin invocation was cancelled.",
             ));
         }
         if extension_scope.len() >= ExtensionCallScope::MAXIMUM_DEPTH {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
-                "plugin model execution depth exceeded",
+                "Plugin model execution depth exceeded.",
             ));
         }
         let extension_scope = extension_scope
@@ -1112,13 +1150,13 @@ impl DefaultExecutionService {
             .ok_or_else(|| {
                 GatewayError::new(
                     GatewayErrorKind::PolicyDenied,
-                    "plugin model execution scope is recursive",
+                    "Plugin model execution scope is recursive.",
                 )
             })?;
         let now = SystemTime::now();
         let deadline_at =
             Deadline::from_timeout(now, client.execution_timeout()).ok_or_else(|| {
-                GatewayError::new(GatewayErrorKind::Internal, "system clock is invalid")
+                GatewayError::new(GatewayErrorKind::Internal, "System clock is invalid.")
             })?;
         let (account_scope, required_provider) = restrict_model_execution_scope(
             client.policy.account_scope().as_ref(),
@@ -1180,13 +1218,13 @@ impl DefaultExecutionService {
         if !parent.account_scope.provider_kinds().contains(&provider) {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
-                "affinity provider is outside the frozen authorization scope",
+                "Affinity provider is outside the frozen authorization scope.",
             ));
         }
         let affinity = self.session_affinity.as_ref().ok_or_else(|| {
             GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
-                "provider session affinity is unavailable",
+                "Provider session affinity is unavailable.",
             )
         })?;
         let account = {
@@ -1197,15 +1235,15 @@ impl DefaultExecutionService {
                 result = load => result.map_err(|error| match error.kind() {
                     ProviderStoreErrorKind::Unavailable => GatewayError::new(
                         GatewayErrorKind::ProviderInfrastructureUnavailable,
-                        "provider session affinity is temporarily unavailable",
+                        "Provider session affinity is temporarily unavailable.",
                     ),
                     ProviderStoreErrorKind::InvalidData | ProviderStoreErrorKind::Conflict => {
-                        GatewayError::new(GatewayErrorKind::Internal, "provider session affinity is invalid")
+                        GatewayError::new(GatewayErrorKind::Internal, "Provider session affinity is invalid.")
                     }
                 })?,
                 _ = timeout => return Err(GatewayError::new(
                     GatewayErrorKind::ProviderInfrastructureUnavailable,
-                    "provider session affinity lookup timed out",
+                    "Provider session affinity lookup timed out.",
                 )),
             }
         };
@@ -1227,13 +1265,13 @@ impl DefaultExecutionService {
         request_id: &ModelRequestId,
         deadline_at: Deadline,
         cancellation: CancellationToken,
-        budget: &ConcurrencyWaitBudget,
     ) -> Result<AdmissionLease, GatewayError> {
         let policy = client.snapshot.client_queue_policy();
         let limits = client.policy.limits();
         let key = client.policy.key_id();
+        let budget = ConcurrencyWaitBudget::default();
         let mut waiting =
-            CapacityWait::new(&self.admission_waiting, policy, deadline_at.at(), budget);
+            CapacityWait::new(&self.admission_waiting, policy, deadline_at.at(), &budget);
         let mut admission = AdmissionLease {
             port: Arc::clone(&self.admissions),
             diagnostics: self.diagnostics.clone(),
@@ -1247,7 +1285,7 @@ impl DefaultExecutionService {
             if remaining.is_zero() {
                 return Err(GatewayError::new(
                     GatewayErrorKind::Timeout,
-                    "request deadline elapsed",
+                    "Request deadline elapsed.",
                 ));
             }
             // 在发送原子准入之前接管取消清理，覆盖 Redis 已取得租约但返回尚未被观察的窗口
@@ -1266,9 +1304,9 @@ impl DefaultExecutionService {
             let cancelled = cancellation.cancelled().fuse();
             pin_mut!(acquire, timeout, cancelled);
             let decision = select_biased! {
-                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "request admission was cancelled")),
-                result = acquire => result.map_err(|source| GatewayError::new(GatewayErrorKind::NoAvailableProvider, "request admission is temporarily unavailable").with_source(source))?,
-                _ = timeout => return Err(GatewayError::new(GatewayErrorKind::Timeout, "request deadline elapsed")),
+                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "Request admission was cancelled.")),
+                result = acquire => result.map_err(|source| GatewayError::new(GatewayErrorKind::NoAvailableProvider, "Request admission is temporarily unavailable.").with_source(source))?,
+                _ = timeout => return Err(GatewayError::new(GatewayErrorKind::Timeout, "Request deadline elapsed.")),
             };
             match decision {
                 ClientAdmissionDecision::Granted => {
@@ -1293,7 +1331,7 @@ impl DefaultExecutionService {
                     if reason == ClientAdmissionRejection::RateLimited || policy.max_waiting == 0 {
                         return Err(GatewayError::new(
                             GatewayErrorKind::RateLimited,
-                            "request exceeds client API key limits",
+                            "Request exceeds client API key limits.",
                         ));
                     }
                     if waiting.elapsed().is_zero()
@@ -1316,14 +1354,14 @@ impl DefaultExecutionService {
         frozen: Option<Arc<crate::routing::RuntimeSnapshot>>,
     ) -> Result<AccountProbeResult, AccountProbeError> {
         let AccountProbeRequest {
-            account_id,
+            target,
             provider_kind,
             upstream_model,
             operation,
         } = request;
         let observed = ProbeObservation {
             provider_kind: provider_kind.clone(),
-            account_id: account_id.clone(),
+            account_id: target.account_id().clone(),
             upstream_model: upstream_model.clone(),
         };
         let snapshot = frozen
@@ -1331,12 +1369,12 @@ impl DefaultExecutionService {
             .map_err(|_| {
                 GatewayError::new(
                     GatewayErrorKind::Internal,
-                    "runtime snapshot is unavailable",
+                    "Gateway configuration is unavailable.",
                 )
             })?;
         let public_model =
             PublicModelId::new(upstream_model.as_str().to_owned()).map_err(|_| {
-                GatewayError::new(GatewayErrorKind::Unsupported, "requested model is invalid")
+                GatewayError::new(GatewayErrorKind::Unsupported, "Requested model is invalid.")
             })?;
         let routing_context = RoutingContext {
             required_provider: Some(provider_kind),
@@ -1347,11 +1385,11 @@ impl DefaultExecutionService {
             .map_err(map_routing_error)?;
         let started_at = SystemTime::now();
         let deadline_at = started_at.checked_add(DIAGNOSTIC_TIMEOUT).ok_or_else(|| {
-            GatewayError::new(GatewayErrorKind::Internal, "system clock is invalid")
+            GatewayError::new(GatewayErrorKind::Internal, "System clock is invalid.")
         })?;
         let request_id = new_request_id()?;
         let actor = ClientApiKeyId::new("admin_connection_test")
-            .map_err(|_| GatewayError::new(GatewayErrorKind::Internal, "invalid admin actor"))?;
+            .map_err(|_| GatewayError::new(GatewayErrorKind::Internal, "Invalid admin actor."))?;
         let new_request = NewModelRequest {
             id: request_id,
             client_api_key_name_snapshot: None,
@@ -1384,7 +1422,7 @@ impl DefaultExecutionService {
                 new_request,
                 operation,
                 plan,
-                account_id,
+                target,
                 None,
                 CancellationToken::new(),
             )
@@ -1449,7 +1487,18 @@ impl DefaultExecutionService {
             }
             _ => (AccountProbeErrorSource::Gateway, None, None),
         };
+        let mut failure = AccountProbeError::new(
+            gateway_error_from_engine(error),
+            source,
+            send_state,
+            upstream_response,
+        );
         if let EngineError::Provider(provider_error) = error {
+            if source == AccountProbeErrorSource::Provider {
+                failure.proxy_hint = provider_error
+                    .diagnostic()
+                    .and_then(|diagnostic| diagnostic.proxy_hint());
+            }
             let latency = started_at.elapsed().unwrap_or_default();
             let latency_ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX);
             tracing::warn!(
@@ -1485,12 +1534,7 @@ impl DefaultExecutionService {
                 );
             }
         }
-        AccountProbeError::new(
-            gateway_error_from_engine(error),
-            source,
-            send_state,
-            upstream_response,
-        )
+        failure
     }
 }
 
@@ -1539,6 +1583,7 @@ impl ExecutionService for DefaultExecutionService {
         client: &'a AuthenticatedClient,
         protocol: &'a str,
         client_version: &'a str,
+        peer_route: Option<&'a http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
             let scope = client.policy.account_scope();
@@ -1548,28 +1593,43 @@ impl ExecutionService for DefaultExecutionService {
             for kind in scope.provider_kinds() {
                 let provider = providers.get(kind).ok_or(ProviderCatalogUnavailable)?;
                 let Some(models) = provider
-                    .query_client_model_catalog(scope, protocol, client_version)
+                    .query_client_model_catalog(
+                        client.policy.key_id(),
+                        scope,
+                        protocol,
+                        client_version,
+                        peer_route,
+                    )
                     .await?
                 else {
-                    for profile in client.snapshot.public_model_profiles_for_provider(kind) {
-                        if !client.snapshot.catalog_model_allowed_for_scope(
-                            kind,
-                            profile.model(),
-                            scope,
-                        ) {
-                            continue;
-                        }
+                    for profile in client.snapshot.profiles_for_provider_scope(kind, scope) {
                         if seen.insert(profile.model().clone()) {
                             result.push(PublicModelDescriptor::Adapted(profile));
                         }
                     }
                     continue;
                 };
+                let contributions: Vec<_> = client
+                    .snapshot
+                    .contributed_models_for_scope(kind, scope)
+                    .collect();
+                let mut contributed_by_model = BTreeMap::new();
+                if !contributions.is_empty()
+                    && models
+                        .iter()
+                        .any(|entry| matches!(entry.content, ProviderModelContent::Adapted(_)))
+                {
+                    contributed_by_model.extend(
+                        contributions
+                            .iter()
+                            .map(|model| (&model.id, &model.presentation)),
+                    );
+                }
                 // 保留上游顺序；映射只选择完整的目标对象，不能跨账号/模型混拼字段
                 let by_id = models
                     .iter()
                     .map(|entry| (entry.model.as_str(), entry))
-                    .collect::<std::collections::BTreeMap<_, _>>();
+                    .collect::<BTreeMap<_, _>>();
                 for entry in &models {
                     let target = client.snapshot.mapped_model(entry.model.as_str());
                     if !scope.allows_provider_model(kind, &target) {
@@ -1588,7 +1648,11 @@ impl ExecutionService for DefaultExecutionService {
                         continue;
                     }
                     if seen.insert(model.clone()) {
-                        result.push(source.content.for_public_model(model));
+                        result.push(
+                            source
+                                .content
+                                .for_public_model(model, &contributed_by_model),
+                        );
                     }
                 }
                 for model in client.snapshot.public_models_for_provider(kind) {
@@ -1607,7 +1671,17 @@ impl ExecutionService for DefaultExecutionService {
                     }
                     if let Some(source) = by_id.get(target.as_str()) {
                         seen.insert(model.clone());
-                        result.push(source.content.for_public_model(model));
+                        result.push(
+                            source
+                                .content
+                                .for_public_model(model, &contributed_by_model),
+                        );
+                    }
+                }
+                // 没有 Provider 目录条目的适配模型仍由当前授权账号贡献
+                for model in contributions {
+                    if seen.insert(model.id.clone()) {
+                        result.push(PublicModelDescriptor::Adapted(model.public_profile()));
                     }
                 }
             }
@@ -1729,7 +1803,7 @@ impl ClientIdentityPort for DefaultExecutionService {
                     let cancelled = cancellation.cancelled().fuse();
                     pin_mut!(cancelled);
                     select_biased! {
-                        () = cancelled => Err(GatewayError::new(GatewayErrorKind::Cancelled, "client verification was cancelled")),
+                        () = cancelled => Err(GatewayError::new(GatewayErrorKind::Cancelled, "Client verification was cancelled.")),
                         result = verification => result.map_err(authentication_gateway_error),
                     }
                 }
@@ -1751,13 +1825,13 @@ impl NestedModelExecutionPort for DefaultExecutionService {
             let cancelled = cancellation.cancelled().fuse();
             let timeout = Delay::new(DIAGNOSTIC_TIMEOUT).fuse();
             let catalog = self
-                .client_model_catalog(&client, &protocol, &client_version)
+                .client_model_catalog(&client, &protocol, &client_version, None)
                 .fuse();
             pin_mut!(cancelled, timeout, catalog);
             let models = select_biased! {
-                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "model catalog call was cancelled")),
-                () = timeout => return Err(GatewayError::new(GatewayErrorKind::Timeout, "model catalog deadline elapsed")),
-                result = catalog => result.map_err(|_| GatewayError::new(GatewayErrorKind::Internal, "model catalog is unavailable"))?,
+                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "Model catalog call was cancelled.")),
+                () = timeout => return Err(GatewayError::new(GatewayErrorKind::Timeout, "Model catalog deadline elapsed.")),
+                result = catalog => result.map_err(|_| GatewayError::new(GatewayErrorKind::Internal, "Model catalog is unavailable."))?,
             };
             Ok(models
                 .into_iter()
@@ -1837,13 +1911,13 @@ fn restrict_model_execution_scope(
         if !parent_scope.allows(parent_account) {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
-                "parent attempt account is outside the frozen account scope",
+                "Parent attempt account is outside the frozen account scope.",
             ));
         }
         if account == Some(parent_account) {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
-                "nested execution cannot wait for the parent attempt account",
+                "Nested execution cannot wait for the parent attempt account.",
             ));
         }
         account_scope = account_scope.excluding_account(parent_account.clone());
@@ -1853,7 +1927,7 @@ fn restrict_model_execution_scope(
             if !account_scope.allows(account) {
                 return Err(GatewayError::new(
                     GatewayErrorKind::PolicyDenied,
-                    "model account is outside the frozen authorization scope",
+                    "Model account is outside the frozen authorization scope.",
                 ));
             }
             let account_provider = account_scope
@@ -1862,7 +1936,7 @@ fn restrict_model_execution_scope(
                 .ok_or_else(|| {
                     GatewayError::new(
                         GatewayErrorKind::PolicyDenied,
-                        "model account is unavailable in the frozen snapshot",
+                        "Model account is unavailable in the frozen snapshot.",
                     )
                 })?;
             if provider
@@ -1871,7 +1945,7 @@ fn restrict_model_execution_scope(
             {
                 return Err(GatewayError::new(
                     GatewayErrorKind::PolicyDenied,
-                    "model provider and account do not match",
+                    "Model provider and account do not match.",
                 ));
             }
             Some(account_provider)
@@ -1885,7 +1959,7 @@ fn restrict_model_execution_scope(
     {
         return Err(GatewayError::new(
             GatewayErrorKind::PolicyDenied,
-            "model provider is outside the frozen authorization scope",
+            "Model provider is outside the frozen authorization scope.",
         ));
     }
     Ok((Arc::new(account_scope), required_provider))

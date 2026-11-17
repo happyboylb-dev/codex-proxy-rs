@@ -5,6 +5,7 @@ use std::fmt;
 
 use gateway_core::operation::GenerateRequest;
 use gateway_core::policy::ClientApiKeyId;
+use gateway_protocol::openai::OPENAI_PROTOCOL;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -217,7 +218,7 @@ impl GrokResponsesRequest {
         should_consume_terminal_compaction_trigger: bool,
     ) -> Result<Self, GrokRequestEncodeError> {
         let payload = request.protocol_payload();
-        if payload.protocol() != "openai" {
+        if payload.protocol() != OPENAI_PROTOCOL {
             return Err(GrokRequestEncodeError::InvalidProtocolPayload);
         }
         // Grok Build 会把 Codex 的预热请求当作真实生成；必须在发送前拒绝，
@@ -317,19 +318,19 @@ impl fmt::Debug for GrokResponsesRequest {
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
 pub enum GrokRequestEncodeError {
     /// 数据面只接受 OpenAI adapter 保留的原始 Responses object
-    #[error("Grok Build request is missing its OpenAI protocol payload")]
+    #[error("The OpenAI request payload is missing.")]
     InvalidProtocolPayload,
     /// Grok Build 不支持 Codex 的非生成预热语义
-    #[error("Grok Build does not support non-generating prewarm requests (generate=false)")]
+    #[error("Grok Build does not support prewarm requests (generate=false).")]
     UnsupportedPrewarm,
     /// JSON 序列化意外失败
     #[error("Grok Build request serialization failed")]
     Serialization,
     /// Responses 兼容字段无法安全归一化
-    #[error("Grok Build request normalization failed")]
+    #[error("The request could not be converted to the Grok Build format.")]
     InvalidRequestNormalization,
     /// 请求中的具体字段无法安全转换为 Grok Build 接受的形态
-    #[error("Grok Build request field `{field}` could not be normalized safely")]
+    #[error("The request field `{field}` could not be converted to the Grok Build format.")]
     InvalidRequestField { field: &'static str },
 }
 

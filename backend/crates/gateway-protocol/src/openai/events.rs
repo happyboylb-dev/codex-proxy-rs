@@ -1,4 +1,4 @@
-//! 从 OpenAI 事件与响应头提取用量、额度和重试等待事实
+//! 从 OpenAI 事件与响应头提取用量、额度和重试事实
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -199,8 +199,9 @@ pub fn retry_after_seconds_from_value(value: &Value) -> Option<u64> {
         .pointer("/response/error")
         .or_else(|| value.get("error"))
         .unwrap_or(value);
-    retry_after_seconds_header(error)
-        .or_else(|| retry_after_seconds_header(value))
+    retry_after_header(error)
+        .or_else(|| retry_after_header(value))
+        .map(|(_, seconds)| seconds)
         .or_else(|| retry_after_seconds_field(error))
         .or_else(|| {
             error
@@ -225,22 +226,58 @@ fn retry_after_seconds_field(value: &Value) -> Option<u64> {
         .filter(|seconds| *seconds > 0)
 }
 
-fn retry_after_seconds_header(value: &Value) -> Option<u64> {
+/// 同时保留原始头值与解析秒数，供事件转换和重试观测共用官方头部规则
+pub(super) fn retry_after_header(value: &Value) -> Option<(&Value, u64)> {
     let headers = value.get("headers")?.as_object()?;
     // 官方先按 HTTP 头值校验，再覆盖大小写不同的同名头；最后才解释重试时间
     // 合法但无法解析为时间的末项也会覆盖前值，非法头值和数组不参与覆盖
-    let header = headers
+    let (value, header) = headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-        .filter_map(|(_, value)| match value {
-            Value::String(value) => http::HeaderValue::from_str(value).ok(),
-            Value::Number(_) | Value::Bool(_) => {
-                http::HeaderValue::from_str(&value.to_string()).ok()
-            }
-            Value::Null | Value::Array(_) | Value::Object(_) => None,
+        .filter_map(|(_, value)| {
+            let header = match value {
+                Value::String(value) => http::HeaderValue::from_str(value).ok(),
+                Value::Number(_) | Value::Bool(_) => {
+                    http::HeaderValue::from_str(&value.to_string()).ok()
+                }
+                Value::Null | Value::Array(_) | Value::Object(_) => None,
+            }?;
+            Some((value, header))
         })
         .next_back()?;
-    super::headers::parse_retry_after_seconds(header.to_str().ok()?)
+    let seconds = super::headers::parse_retry_after_seconds(header.to_str().ok()?)?;
+    Some((value, seconds))
+}
+
+/// 判断上游错误是否携带 `x-retry-metadata: NO_MORE_RETRY`
+///
+/// 读取位置与 Retry-After 相同：优先错误对象的 headers，再看事件自身的 headers
+/// 只承认这一明确信号，其他取值、数组和非字符串都不构成该事实
+pub fn upstream_no_more_retry(value: &Value) -> bool {
+    let error = value
+        .pointer("/response/error")
+        .or_else(|| value.get("error"))
+        .unwrap_or(value);
+    no_more_retry_headers(error) || no_more_retry_headers(value)
+}
+
+/// 从上游错误正文判断是否声明不再重试当前账号
+pub fn upstream_no_more_retry_from_body(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|value| upstream_no_more_retry(&value))
+}
+
+fn no_more_retry_headers(value: &Value) -> bool {
+    value
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|headers| {
+            headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("x-retry-metadata")
+                    && value
+                        .as_str()
+                        .is_some_and(|value| value.trim().eq_ignore_ascii_case("NO_MORE_RETRY"))
+            })
+        })
 }
 
 /// 标准化的单个限流窗口
@@ -353,6 +390,20 @@ pub fn parse_rate_limit_headers(headers: &[(String, String)]) -> Option<ParsedRa
         promo_message,
         rate_limit_reached_type,
     })
+}
+
+/// Images 端点有时仅用 active-limit 标明通用窗口属于哪个图片计量项
+pub fn parse_image_rate_limit_headers(headers: &[(String, String)]) -> Option<ParsedRateLimits> {
+    let mut parsed = parse_rate_limit_headers(headers)?;
+    if let Some(active) = &parsed.active_limit
+        && active != "codex"
+        && !parsed.limits.contains_key(active)
+        && let Some(mut details) = parsed.limits.remove("codex")
+    {
+        details.limit_id.clone_from(active);
+        parsed.limits.insert(active.clone(), details);
+    }
+    Some(parsed)
 }
 
 /// 判断响应头是否属于可被动同步的限流领域

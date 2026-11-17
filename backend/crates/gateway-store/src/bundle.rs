@@ -7,6 +7,7 @@ use super::*;
 
 /// 已完成连接、迁移与 hydration 的 Store 能力集合
 pub struct StoreBundle {
+    pool: sqlx::PgPool,
     diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
     admin_ports: AdminStorePorts,
     core_ports: CoreStorePorts,
@@ -21,6 +22,14 @@ pub struct StoreBundle {
 }
 
 impl StoreBundle {
+    /// 只在启动 HTTP 服务时读取部署标记，命令行只读模式不依赖新迁移
+    pub async fn peer_routing_id(&self) -> StoreResult<uuid::Uuid> {
+        sqlx::query_scalar("select peer_routing_id from runtime_settings where id = 1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("load peer routing identity", source))
+    }
+
     #[must_use]
     pub fn diagnostics(&self) -> Arc<dyn gateway_core::diagnostics::OperationalDiagnostics> {
         self.diagnostics.clone()
@@ -135,11 +144,14 @@ async fn connect(
         .await
         .map_err(|source| redis_unavailable("connect Redis manager", source))?;
 
-    let provider_accounts = Arc::new(postgres::PgProviderAccountRepository::new(pool.clone()));
     let cooldowns = Arc::new(redis::RedisCredentialCooldownRepository::new(
         redis_connection.clone(),
         REDIS_NAMESPACE,
     )?);
+    let provider_accounts = Arc::new(
+        postgres::PgProviderAccountRepository::new(pool.clone())
+            .with_account_error_protection(cooldowns.clone()),
+    );
     let account_store: Arc<dyn ProviderAccountStore> = provider_accounts;
 
     let credential_leases =
@@ -264,6 +276,7 @@ async fn connect(
         Arc::new(client_key_usage),
         diagnostics.clone(),
     )
+    .with_account_error_protection(cooldowns.clone())
     .with_budget(Arc::new(budgets))
     .with_session_affinity(Arc::clone(&provider_session_affinity))
     .with_client_retry_store(Arc::new(redis::RedisClientRetryRepository::new(
@@ -271,6 +284,7 @@ async fn connect(
         REDIS_NAMESPACE,
     )?));
 
+    let lease_cleanup = provider_leases.cleanup_worker();
     let provider_ports = ProviderStorePorts::new(
         account_store,
         provider_leases,
@@ -307,6 +321,7 @@ async fn connect(
                 client_key_usage_writer,
                 admission_release_writer,
                 budget_writer,
+                lease_cleanup,
             )?,
             None,
         ),
@@ -320,8 +335,11 @@ async fn connect(
             }),
         ),
     };
-    let analytics = postgres::PgRequestAnalyticsRepository::new(pool, observability_query_budget);
+    let analytics =
+        postgres::PgRequestAnalyticsRepository::new(pool.clone(), observability_query_budget)
+            .with_projection_work_mem_mb(config.pool.analytics_projection_work_mem_mb);
     Ok(StoreBundle {
+        pool,
         analytics,
         diagnostics,
         admin_ports,

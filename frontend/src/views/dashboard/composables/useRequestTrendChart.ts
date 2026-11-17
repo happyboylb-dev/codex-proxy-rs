@@ -2,6 +2,7 @@ import type { BarSeriesOption, EChartsOption, LineSeriesOption } from 'echarts'
 import type { Ref } from 'vue'
 import type { dashboardTrendView, normalizeDashboardTrendKind } from '../presenter'
 import type { DashboardTrendMetric } from '@/api'
+import { getThemeVarName } from '@codex-proxy/ui/theme'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 import { sampleGapBridgeSeries } from '@/components/charts/timeSeriesGap'
@@ -253,7 +254,9 @@ export function useRequestTrendChart(options: {
       case 'errors':
         return point?.errors ?? value
       case 'successRate':
-        return zeroAwareRateText(point, 'successRate', 'requestsValue') ?? value
+        return point?.successRateValue == null
+          ? t('usage.health.noSamples')
+          : trendPointText(point, 'successRate') ?? value
       case 'requests':
         return point?.requests ?? value
       default:
@@ -341,7 +344,7 @@ export function useRequestTrendChart(options: {
       ),
       ...gapLineSeries(
         'successRate',
-        activeSeriesValues('successRateValue'),
+        seriesValues('successRateValue'),
         trendColor('successRate'),
         { width: 2.4, yAxisIndex: 1 },
       ),
@@ -467,13 +470,13 @@ export function useRequestTrendChart(options: {
   }
 
   function summaryMarkerStyle(item: TrendSummaryItem) {
-    return item.colorVar
-      ? { backgroundColor: `var(${item.colorVar})` }
+    return item.colorToken
+      ? { backgroundColor: `var(${getThemeVarName(item.colorToken)})` }
       : undefined
   }
 
   function trendColor(metric: DashboardTrendMetric) {
-    return themeColor(trendMetricView(metric).colorVar, palette.value.textSecondary)
+    return themeColor(trendMetricView(metric).colorToken, palette.value.textSecondary)
   }
 
   function handleTrendChange(value: string) {

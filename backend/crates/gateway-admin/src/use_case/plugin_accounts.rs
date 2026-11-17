@@ -29,6 +29,7 @@ pub(crate) struct DefaultPluginAccountAccess {
     providers: ProviderAdminRegistry,
     accounts: Arc<dyn AccountStore>,
     snapshot: Arc<dyn SnapshotControl>,
+    upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
 }
 
 impl DefaultPluginAccountAccess {
@@ -37,11 +38,13 @@ impl DefaultPluginAccountAccess {
         providers: ProviderAdminRegistry,
         accounts: Arc<dyn AccountStore>,
         snapshot: Arc<dyn SnapshotControl>,
+        upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
     ) -> Self {
         Self {
             providers,
             accounts,
             snapshot,
+            upstream_info,
         }
     }
 
@@ -51,14 +54,19 @@ impl DefaultPluginAccountAccess {
         refresh: bool,
     ) -> Result<crate::model::provider_credentials::ProviderQuota, AdminError> {
         let account = self.get_runtime(account_id).await?;
-        self.provider(&account.provider_kind)?
-            .quota(crate::model::provider_credentials::ProviderQuotaRequest {
+        let provider = self.provider(&account.provider_kind)?;
+        super::peer_link::upstream::read_quota(
+            self.upstream_info.as_deref(),
+            provider.as_ref(),
+            &account,
+            crate::model::provider_credentials::ProviderQuotaRequest {
                 account_id: account_id.clone(),
                 refresh,
                 rolling_usage: None,
-            })
-            .await
-            .map_err(|error| map_provider_error(error, "plugin quota facts"))
+            },
+        )
+        .await
+        .map_err(|error| map_provider_error(error, "plugin quota facts"))
     }
 
     fn provider(
@@ -104,7 +112,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
             .load_credential_for_plugin(account_id)
             .await
             .map_err(|error| map_store_error(error, "plugin credential"))?
-            .ok_or_else(|| AdminError::not_found("Provider 凭据不存在"))?;
+            .ok_or_else(|| AdminError::not_found("服务商凭据不存在"))?;
         Ok(PluginAccountCredential {
             account: credential.account,
             provider_material: credential.provider_material,
@@ -116,6 +124,46 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
         account_id: &ProviderAccountId,
     ) -> Result<crate::model::provider_credentials::ProviderQuota, AdminError> {
         self.quota(account_id, false).await
+    }
+
+    async fn quota_history(
+        &self,
+        account_id: &ProviderAccountId,
+        query: crate::model::quota_history::QuotaHistoryQuery,
+    ) -> Result<crate::model::quota_history::QuotaHistoryPage, AdminError> {
+        use crate::model::{observability::TimeRange, quota_history::QuotaHistoryPage};
+
+        let account = self
+            .accounts
+            .load_account_record(account_id)
+            .await
+            .map_err(|error| map_store_error(error, "plugin quota history"))?
+            .ok_or_else(|| AdminError::not_found("账号不存在"))?;
+        let Some(parse) = self
+            .provider(&account.provider_kind)?
+            .quota_history_parser()
+        else {
+            return Ok(QuotaHistoryPage::default());
+        };
+        let start = query.scan_start().max(account.created_at);
+        if start >= query.range.end {
+            return Ok(QuotaHistoryPage::default());
+        }
+        let page = self
+            .accounts
+            .quota_documents(
+                account_id,
+                &account.provider_kind,
+                account.created_at,
+                TimeRange {
+                    start,
+                    end: query.range.end,
+                },
+                query.cursor.as_ref(),
+            )
+            .await
+            .map_err(|error| map_store_error(error, "plugin quota history"))?;
+        Ok(QuotaHistoryPage::from_documents(page, &query, parse))
     }
 
     async fn refresh_quota(
@@ -165,7 +213,9 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                 .credential
                 .credential_revision;
                 publish_credentials_and_observe_quota(
+                    self.upstream_info.as_ref(),
                     &provider,
+                    &self.accounts,
                     self.snapshot.as_ref(),
                     result.config_revision,
                     std::slice::from_ref(&account_id),
@@ -208,7 +258,9 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                     .credential_revision
                     .ok_or_else(|| AdminError::internal("账号保存未返回凭据版本"))?;
                 publish_credentials_and_observe_quota(
+                    self.upstream_info.as_ref(),
                     &provider,
+                    &self.accounts,
                     self.snapshot.as_ref(),
                     result.config_revision,
                     std::slice::from_ref(&result.account_id),

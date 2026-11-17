@@ -4,6 +4,32 @@ use std::{fmt, num::NonZeroU32};
 
 use crate::validation::{IdentifierError, validate_text};
 
+/// 拨号目标只按主机与端口识别；认证、协议与连接上限不改变 TCP 入口
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProxyEndpoint {
+    host: String,
+    port: u16,
+}
+
+impl ProxyEndpoint {
+    pub(crate) fn new(host: &str, port: u16) -> Self {
+        Self {
+            host: host.to_ascii_lowercase(),
+            port,
+        }
+    }
+
+    pub(crate) fn matches(&self, host: &str, port: u16) -> bool {
+        self.port == port && host.eq_ignore_ascii_case(&self.host)
+    }
+}
+
+impl fmt::Debug for ProxyEndpoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ProxyEndpoint(<redacted>)")
+    }
+}
+
 /// 上游是否可能已经收到业务 payload
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UpstreamSendState {
@@ -84,4 +110,23 @@ pub enum AttemptTransport {
     Retry(NonZeroU32),
     /// 使用 Provider 定义的备用传输
     Fallback,
+}
+
+/// Provider 从实际失败响应或错误事件提取的原始结构化字段
+/// 不承载本地错误、状态推导、客户端文案改写或非结构化正文
+#[derive(Clone, PartialEq, Eq)]
+pub struct UpstreamFailureFields {
+    pub status: Option<u16>,
+    pub code: Option<String>,
+    pub error_type: Option<String>,
+    pub message: Option<String>,
+}
+
+impl fmt::Debug for UpstreamFailureFields {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UpstreamFailureFields")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }

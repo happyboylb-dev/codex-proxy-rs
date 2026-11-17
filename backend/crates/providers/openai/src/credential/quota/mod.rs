@@ -5,6 +5,7 @@
 //! - [`evidence`]：额度接口错误到凭据/额度事实的分类
 //! - [`recovery`]：各额度窗口独立的恢复基准与访问结论
 
+mod bucket_warmup;
 mod document;
 pub(crate) mod evidence;
 mod passive;
@@ -15,6 +16,9 @@ mod service;
 pub(crate) mod snapshot;
 mod warmup;
 
+const BUCKET_USAGE_FIELD: &str = "_cpr_bucket_last_used_at";
+
+pub(crate) use passive::observed_quota_window;
 pub use reset_credits::CodexResetCreditsError;
 use reset_credits::ResetCreditLocks;
 use scheduling::CodexQuotaSchedulingProjection;
@@ -31,12 +35,11 @@ use futures::StreamExt as _;
 use gateway_core::account::{
     AccountErrorReason, AccountQuotaSignals, CredentialRevision, CredentialState,
     OpaqueProviderData, ProviderAccount, ProviderAccountId, ProviderAccountStore,
-    QuotaAccessChange, QuotaAccessState, QuotaEvidence, QuotaObservation, QuotaObservationTouch,
-    QuotaState, QuotaWriteOutcome,
+    QuotaAccessChange, QuotaAccessState, QuotaEvidence, QuotaMergeBase, QuotaObservation,
+    QuotaObservationTouch, QuotaState, QuotaWriteOutcome,
 };
 use gateway_core::provider_ports::{
-    ProviderCooldown, ProviderCooldownKind, ProviderCooldownPort, ProviderFreezePolicy,
-    ProviderLeasePort, ProviderRuntimePolicyPort,
+    ProviderCooldown, ProviderCooldownPort, ProviderRuntimePolicyPort,
 };
 use gateway_protocol::openai::events::{
     ParsedRateLimits, RateLimitDetails, RateLimitWindow, parse_rate_limit_headers,
@@ -56,8 +59,8 @@ use crate::transport::{
     CodexRateLimitResetCredits, CodexRateLimitResetCreditsConsumeResult, CodexRequestContext,
 };
 
+use super::codec::CodexRuntimeCredential;
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
-use super::security::CodexRuntimeCredential;
 use document::{
     DEFAULT_CODEX_LIMIT_ID, RateLimitSnapshotsByLimitId, normalize_quota_window_placeholders,
     observed_account_plan,
@@ -69,6 +72,9 @@ use snapshot::{
     scheduling_signals_from_snapshot,
 };
 
+// 同一份上游观测只重做本地合并，高并发时不无限争抢写入
+const QUOTA_MERGE_ATTEMPTS: usize = 3;
+const LIMIT_EVIDENCE_FIELD: &str = "_cpr_quota_limit_evidence";
 const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 pub(crate) const QUOTA_SCHEDULING_TTL: Duration = Duration::from_secs(10 * 60);
 const QUOTA_HYDRATION_FAILURE_TTL: Duration = Duration::from_secs(5);
@@ -138,6 +144,8 @@ pub struct CodexWarmupSummary {
 
 #[derive(Debug, Error)]
 pub enum CodexCredentialQuotaError {
+    #[error("Codex warmup client profile is unavailable")]
+    Profile(#[source] gateway_core::error::ErrorSource),
     #[error("Codex quota response is invalid")]
     InvalidCredentialData,
     #[error("Codex OAuth access token must be refreshed before querying quota")]
@@ -175,10 +183,7 @@ pub struct CodexCredentialQuotaService {
     http: Client,
     base_url: String,
     cooldowns: Arc<dyn ProviderCooldownPort>,
-    leases: Arc<dyn ProviderLeasePort>,
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
-    /// 冻结策略的短 TTL 缓存：失败路径热读，避免每个容量错误都查询设置
-    freeze_policy_cache: Mutex<Option<(ProviderFreezePolicy, Instant)>>,
     scheduling: CodexQuotaSchedulingProjection,
     reset_consume_locks: ResetCreditLocks,
     /// 首查随机延迟采样器；测试注入固定值获得确定性节奏。
@@ -188,9 +193,6 @@ pub struct CodexCredentialQuotaService {
 /// 首查随机延迟采样器：每次调用为一个账号返回独立随机延迟
 #[doc(hidden)]
 pub type CodexInitialSyncDelays = Arc<dyn Fn() -> Duration + Send + Sync>;
-
-/// 冻结策略缓存活跃期；过期后下一次容量错误重新读取运行时设置
-const FREEZE_POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
 
 struct PreparedCodexRuntimeCredential {
     account: ProviderAccount,

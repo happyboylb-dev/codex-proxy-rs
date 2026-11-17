@@ -1,5 +1,7 @@
 //! 通用用量维护的原生统计、重试、原子性、重建与资源预算验收
 
+mod read;
+
 use super::{TestDatabase, drain_analytics, observability_query_budget, observability_repository};
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_admin::{
@@ -534,6 +536,7 @@ async fn unassigned_correction_changes_totals_without_inventing_dimension_member
             range,
             NativeFilter::default(),
             gateway_admin::model::observability::Granularity::Hour,
+            true,
         )
         .await
         .map(|snapshot| snapshot.overview)

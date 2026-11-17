@@ -31,6 +31,7 @@ interface ConnectionTestLog {
   text: string
   tone: ConnectionTestLogTone
   detail: string
+  failureMessage?: string
 }
 
 interface ConnectionTestRequestPayload {
@@ -71,6 +72,7 @@ interface ConnectionTestFailureEvent {
   type: 'error'
   source?: ConnectionTestFailureSource
   gatewayErrorCode?: string
+  proxyHint?: string | null
   sendState?: ConnectionTestSendState | null
   error?: string
   providerErrorCode?: string | null
@@ -132,6 +134,16 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
 }
 
 function connectionTestFailureText(event: ConnectionTestFailureEvent) {
+  if (event.source === 'provider' && event.sendState === 'not_sent') {
+    switch (event.proxyHint) {
+      case 'invalid_configuration': return t('accounts.connectionTest.errors.proxyInvalid')
+      case 'unreachable': return t('accounts.connectionTest.errors.proxyUnreachable')
+      case 'tunnel_failed': return t('accounts.connectionTest.errors.proxyTunnelFailed')
+      case 'check_proxy': return t('accounts.connectionTest.errors.checkProxy')
+    }
+    if (event.gatewayErrorCode === 'upstream_unavailable')
+      return t('accounts.connectionTest.errors.notSent')
+  }
   return event.gatewayErrorCode
     ? CONNECTION_TEST_FAILURE_TEXT.value[event.gatewayErrorCode] || t('accounts.connectionTest.errors.unknown')
     : t('accounts.connectionTest.errors.failed')
@@ -147,6 +159,7 @@ function connectionTestFailureDiagnostics(event: ConnectionTestFailureEvent) {
   return {
     error: event.error ?? null,
     gatewayErrorCode: event.gatewayErrorCode ?? null,
+    proxyHint: event.proxyHint ?? null,
     sendState: event.sendState ?? null,
     upstreamStatus: event.upstreamStatus ?? null,
     providerErrorCode: event.providerErrorCode ?? null,
@@ -199,8 +212,8 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
         label: t('accounts.connectionTest.testing'),
         description: t('accounts.connectionTest.runningDescription'),
         icon: Clock3,
-        badge: 'bg-cp-info-container text-cp-info-on-container',
-        iconClass: 'text-cp-info',
+        badge: 'bg-z-info-container text-z-info-on-container',
+        iconClass: 'text-z-info',
       }
     }
     if (connectionTestStatus.value === 'success') {
@@ -208,25 +221,25 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
         label: t('accounts.connectionTest.successTitle'),
         description: t('accounts.connectionTest.completedDescription'),
         icon: CheckCircle2,
-        badge: 'bg-cp-success-container text-cp-success-on-container',
-        iconClass: 'text-cp-success',
+        badge: 'bg-z-success-container text-z-success-on-container',
+        iconClass: 'text-z-success',
       }
     }
     if (connectionTestStatus.value === 'error') {
       return {
         label: t('accounts.connectionTest.failed'),
-        description: t('accounts.connectionTest.failedDescription'),
+        description: connectionTestLogs.value.at(-1)?.failureMessage,
         icon: XCircle,
-        badge: 'bg-cp-error-container text-cp-error-on-container',
-        iconClass: 'text-cp-error',
+        badge: 'bg-z-error-container text-z-error-on-container',
+        iconClass: 'text-z-error',
       }
     }
     return {
       label: t('accounts.connectionTest.readyTitle'),
       description: t('accounts.connectionTest.readyDescription'),
       icon: Wifi,
-      badge: 'bg-cp-fill-quaternary text-cp-text-secondary',
-      iconClass: 'text-cp-text-quaternary',
+      badge: 'bg-z-fill-quaternary text-z-text-secondary',
+      iconClass: 'text-z-text-quaternary',
     }
   })
 
@@ -350,8 +363,10 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     detail?: unknown,
     event?: ConnectionTestTimestamp,
   ) {
-    connectionTestError.value = message
-    setConnectionTestLog(key, `${label}：${message}`, 'danger', detail, event)
+    connectionTestLogs.value.push({
+      ...connectionTestLogItem(key, label, 'danger', detail, event),
+      failureMessage: message,
+    })
     finishConnectionTest('error', event)
   }
 
@@ -427,10 +442,10 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       )
       if (!modelsRequest.isCurrent(requestId))
         return
-      applyConnectionTestModels(result, refresh)
+      applyConnectionTestModels(result.models, account, refresh)
       if (refresh) {
         ZNotification.success({
-          message: t('accounts.connectionTest.modelsRefreshed', { count: connectionTestModelOptions.value.length }),
+          message: t('accounts.connectionTest.modelsRefreshed', { count: result.models.length }),
         })
       }
       else if (!connectionTestSelectedModel.value) {
@@ -441,28 +456,25 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       if (!modelsRequest.isCurrent(requestId))
         return
       connectionTestError.value = errorMessage(error)
-      if (!refresh) {
-        connectionTestModelOptions.value = []
-        connectionTestSelectedModel.value = ''
-      }
+      if (!refresh)
+        applyConnectionTestModels([], account)
     }
     finally {
       modelsRequest.finish(requestId)
     }
   }
 
-  function applyConnectionTestModels(result: AccountModelsResponse, preserveSelection = false) {
+  function applyConnectionTestModels(catalog: AccountModelsResponse['models'], account: Account, preserveSelection = false) {
     const previousSelection = preserveSelection ? connectionTestSelectedModel.value : ''
-    connectionTestModelOptions.value = []
-    for (const model of result.models ?? []) {
-      connectionTestModelOptions.value.push({
-        label: model.label || model.id,
-        value: model.id,
-      })
+    const labels = new Map(catalog.map(model => [model.id, model.label || model.id]))
+    if (account.modelAccess.mode === 'allowlist') {
+      for (const id of account.modelAccess.models) {
+        if (!labels.has(id))
+          labels.set(id, id)
+      }
     }
-    connectionTestSelectedModel.value = connectionTestModelOptions.value.some(
-      model => model.value === previousSelection,
-    )
+    connectionTestModelOptions.value = Array.from(labels, ([value, label]) => ({ value, label }))
+    connectionTestSelectedModel.value = labels.has(previousSelection)
       ? previousSelection
       : connectionTestModelOptions.value[0]?.value || ''
   }

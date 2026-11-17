@@ -1,7 +1,8 @@
 import type { Component } from 'vue'
-import type { AccountErrorReason, AccountStatus } from '@/api'
+import type { AccountErrorReason, AccountProtectionRule, AccountQuota, AccountStatus } from '@/api'
 import { AlertTriangle, CircleCheck, Gauge, Power, Timer } from '@lucide/vue'
 import { computed } from 'vue'
+import { quotaWindowLabel } from '@/components/account/account-usage-window/presenter'
 import { t } from '@/i18n'
 
 import { errorReasonLabels, statusLabels, statusTones } from '../../constants'
@@ -36,18 +37,19 @@ interface AccountStatusPresentation {
   icon: Component
   hasDetail: boolean
   errorText: string | null
-  nextRefreshDisplay: string | null
-  rateLimitRecovery: string | null
-  recoveryTimeLabel: string
+  times: { key: string, label: string, value: string }[]
+  protectionRules: AccountProtectionRule[]
   triggerLabel: string
 }
 
 interface AccountStatusPresentationInput {
+  quota?: AccountQuota
   status: AccountStatus
   errorReason: AccountErrorReason | null
   errorMessage: string | null
   rateLimitRecoveryDisplay: string | null
-  rateLimitReason: 'upstream_rate_limit' | 'capacity_freeze' | null
+  rateLimitReason: 'upstream_rate_limit' | 'error_protection' | null
+  protectionRules: AccountProtectionRule[]
   recoveryProbeRequired: boolean
   nextRefreshAt: string | null
   nextRefreshAtDisplay: string | null
@@ -56,38 +58,47 @@ interface AccountStatusPresentationInput {
 
 const statusStyles: Record<AccountStatusTone, AccountStatusStyle> = {
   success: {
-    text: 'text-cp-success-text',
-    dot: 'bg-cp-success',
-    badge: 'bg-cp-success-container text-cp-success-on-container',
-    icon: 'bg-cp-success-container text-cp-success-on-container',
+    text: 'text-z-success-text',
+    dot: 'bg-z-success',
+    badge: 'bg-z-success-container text-z-success-on-container',
+    icon: 'bg-z-success-container text-z-success-on-container',
   },
   danger: {
-    text: 'text-cp-error-text',
-    dot: 'bg-cp-error',
-    badge: 'bg-cp-error-container text-cp-error-on-container',
-    icon: 'bg-cp-error-container text-cp-error-on-container',
+    text: 'text-z-error-text',
+    dot: 'bg-z-error',
+    badge: 'bg-z-error-container text-z-error-on-container',
+    icon: 'bg-z-error-container text-z-error-on-container',
   },
   warning: {
-    text: 'text-cp-warning-text',
-    dot: 'bg-cp-warning',
-    badge: 'bg-cp-warning-container text-cp-warning-on-container',
-    icon: 'bg-cp-warning-container text-cp-warning-on-container',
+    text: 'text-z-warning-text',
+    dot: 'bg-z-warning',
+    badge: 'bg-z-warning-container text-z-warning-on-container',
+    icon: 'bg-z-warning-container text-z-warning-on-container',
   },
   info: {
-    text: 'text-cp-info-text',
-    dot: 'bg-cp-info',
-    badge: 'bg-cp-info-container text-cp-info-on-container',
-    icon: 'bg-cp-info-container text-cp-info-on-container',
+    text: 'text-z-info-text',
+    dot: 'bg-z-info',
+    badge: 'bg-z-info-container text-z-info-on-container',
+    icon: 'bg-z-info-container text-z-info-on-container',
   },
   normal: {
-    text: 'text-cp-text-secondary',
-    dot: 'bg-cp-text-quaternary',
-    badge: 'bg-cp-fill-quaternary text-cp-text-secondary',
-    icon: 'bg-cp-fill-quaternary text-cp-text-secondary',
+    text: 'text-z-text-secondary',
+    dot: 'bg-z-text-quaternary',
+    badge: 'bg-z-fill-quaternary text-z-text-secondary',
+    icon: 'bg-z-fill-quaternary text-z-text-secondary',
   },
 }
 
 const displayDefinitions = computed<Record<AccountStatusDisplayMode, AccountStatusDisplayDefinition>>(() => ({
+  quota_paused: {
+    tone: statusTones.quota_paused,
+    label: statusLabels.value.quota_paused,
+    description: t('accounts.quotaSettings.reached', {
+      windows: t('accounts.quota.general'),
+    }),
+    recoveryHint: t('accounts.quotaSettings.recovery'),
+    icon: Gauge,
+  },
   refresh_backoff: {
     tone: 'warning',
     label: t('accounts.status.retreating'),
@@ -147,13 +158,29 @@ export function resolveAccountStatusPresentation(
   const isBackoff = input.status !== 'disabled'
     && input.nextRefreshAt !== null
     && Date.parse(input.nextRefreshAt) > input.now
-  const mode: AccountStatusDisplayMode = isBackoff ? 'refresh_backoff' : input.status
-  const isFreeze = mode === 'rate_limited' && input.rateLimitReason === 'capacity_freeze'
-  const waitsForProbe = isFreeze && input.recoveryProbeRequired
-  const definition = isFreeze
+  const mode: AccountStatusDisplayMode = isBackoff && input.status !== 'quota_paused'
+    ? 'refresh_backoff'
+    : input.status
+  const quota = input.quota
+  const pausedWindows = mode === 'quota_paused' && quota
+    ? quota.pausedWindows.map((key) => {
+        const window = quota.windows.find(w => w.key === key)
+        return {
+          key,
+          label: window
+            ? quotaWindowLabel(window)
+            : key,
+          reset: window?.resetAtDisplay,
+        }
+      })
+    : []
+  const isProtected = mode === 'rate_limited' && input.rateLimitReason === 'error_protection'
+  const waitsForProbe = isProtected && input.recoveryProbeRequired
+  const definition = isProtected
     ? {
         ...displayDefinitions.value.rate_limited,
-        description: t('accounts.status.capacityFailuresHelp'),
+        label: t('accounts.status.errorProtection'),
+        description: t('accounts.status.protectionFailuresHelp'),
         recoveryHint: waitsForProbe
           ? t('accounts.status.recoveryProbeHelp')
           : t('accounts.status.recoveryHelp'),
@@ -162,35 +189,64 @@ export function resolveAccountStatusPresentation(
   const nextRefreshDisplay = isBackoff ? input.nextRefreshAtDisplay : null
   const reasonLabel = input.errorReason ? errorReasonLabels.value[input.errorReason] : null
   const title = definition.title ?? reasonLabel ?? definition.label
-  const rateLimitRecovery = mode === 'rate_limited'
-    ? input.rateLimitRecoveryDisplay
-    : null
+  const description = pausedWindows.length
+    ? t('accounts.quotaSettings.reached', {
+        windows: pausedWindows.map(w => w.label).join(' / '),
+      })
+    : definition.description
+  const times: AccountStatusPresentation['times'] = []
+  if (mode === 'rate_limited' && input.rateLimitRecoveryDisplay) {
+    times.push({
+      key: 'cooldown',
+      label: waitsForProbe
+        ? t('accounts.status.resumeDetection')
+        : t('accounts.status.expectedToRecover'),
+      value: input.rateLimitRecoveryDisplay,
+    })
+  }
+  for (const window of pausedWindows) {
+    if (window.reset && window.reset !== '—') {
+      times.push({
+        key: window.key,
+        label: pausedWindows.length === 1
+          ? t('accounts.quotaSettings.expectedReset')
+          : t('accounts.quotaSettings.windowReset', { window: window.label }),
+        value: window.reset,
+      })
+    }
+  }
+  if (nextRefreshDisplay) {
+    times.push({
+      key: 'refresh',
+      label: t('accounts.status.tryNextTime'),
+      value: nextRefreshDisplay,
+    })
+  }
   const recoveryHint = mode !== 'refresh_backoff'
     && mode !== 'rate_limited'
     && input.errorReason
     ? errorRecoveryHints.value[input.errorReason]
     : definition.recoveryHint
-  const hasDetail = input.status === 'error' || mode === 'rate_limited' || isBackoff
+  const hasDetail = input.status === 'error' || mode === 'rate_limited' || isBackoff || mode === 'quota_paused'
   const retry = nextRefreshDisplay
     ? t('accounts.status.nextAttempt', { nextRefreshDisplay })
     : ''
-  const triggerLabel = t('accounts.status.clickOrFocusToViewDetails', { title, description: definition.description, retry })
+  const triggerLabel = t('accounts.status.clickOrFocusToViewDetails', { title, description, retry })
 
   return {
     mode,
     statusStyle: statusStyles[definition.tone],
     label: definition.label,
     title,
-    description: definition.description,
+    description,
     recoveryHint,
     icon: definition.icon,
     hasDetail,
     errorText: input.errorMessage || null,
-    nextRefreshDisplay,
-    rateLimitRecovery,
-    recoveryTimeLabel: waitsForProbe
-      ? t('accounts.status.resumeDetection')
-      : t('accounts.status.expectedToRecover'),
+    times,
+    protectionRules: isProtected
+      ? input.protectionRules
+      : [],
     triggerLabel,
   }
 }

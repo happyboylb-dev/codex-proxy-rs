@@ -8,7 +8,6 @@
       "selectImportTool": "Choose a tool to import into",
       "ccSwitchDescription": "Manage AI client configurations",
       "viewOnGitHub": "View {name} on GitHub",
-      "copiedToClipboard": "Copied to clipboard",
       "fullApiKeyNotAvailable": "Full API key not available",
       "title": "Use API key"
     },
@@ -70,14 +69,19 @@
       "maximumConcurrency": "Concurrency",
       "requestsPerMinuteRpm": "RPM",
       "updated": "API key updated",
-      "created": "API key created",
       "validation": {
         "amount": "{label} must be a non-negative amount with up to 10 decimal places",
         "integer": "{label} must be a non-negative integer"
       },
       "enterApiKeyName": "Please enter API key name",
       "invalidKey": "Use visible HTTP header characters, without spaces or line breaks",
-      "requestsPerMinute": "Requests per minute"
+      "requestsPerMinute": "Requests per minute",
+      "peerSharing": "CPR Link",
+      "peerSharingHelp": "Other nodes can check this key’s budget, concurrency limit and RPM and use OAuth and API accounts in the selected groups for model requests",
+      "sharePool": "Share account pool summary",
+      "shareQuota": "Share account quotas",
+      "sharePlans": "Share plan breakdown",
+      "peerGroupRequired": "Select account groups for this linked key"
     },
     "fields": {
       "copyFullKey": "Copy full key",
@@ -103,9 +107,8 @@
     "scope": {
       "allAccounts": {
         "title": "Allow access to all accounts",
-        "summary": "After saving, this key can access all accounts",
         "confirm": "Allow access",
-        "description": "This key can access all accounts, including ungrouped and future accounts"
+        "description": "After saving, this includes ungrouped and future accounts"
       }
     }
   }

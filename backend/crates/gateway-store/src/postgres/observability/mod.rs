@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::{
-    completed_usage_fact_predicate, push_completed_usage_fact_filter,
+    completed_usage_fact_predicate, literal_contains_pattern, push_completed_usage_fact_filter,
     push_unrecovered_request_filter,
 };
 
@@ -37,6 +37,7 @@ pub(crate) use analytics::accounts::{
 pub(crate) use analytics::backup_projection_ready;
 pub(crate) use analytics::{AGGREGATE_COLLECTION, AnalyticsSnapshot};
 pub use analytics::{AnalyticsMaintenance, AnalyticsStatus, PgRequestAnalyticsRepository};
+pub(crate) use analytics::{begin_snapshot, declare_usage_statistics, decode_usage_statistics};
 pub(crate) use mapping::*;
 pub use model::*;
 pub(crate) use queries::*;

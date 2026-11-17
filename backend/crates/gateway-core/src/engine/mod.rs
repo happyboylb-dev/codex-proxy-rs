@@ -1,5 +1,6 @@
 //! 模型请求生命周期、单行持久化 port 与 commit/send/cancellation 边界
 
+mod account_protection;
 pub mod admission;
 pub mod authentication;
 pub mod budget;
@@ -34,8 +35,8 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::account::{
-    AccountCandidate, AccountSelection, AccountSelectionContext, AccountSelectionPolicy, FastMode,
-    ProviderAccountId,
+    AccountCandidate, AccountEligibilityPolicy, AccountSelection, AccountSelectionContext,
+    AccountSelectionPolicy, FastMode, ProviderAccountId,
 };
 use crate::engine::continuation::{ContinuationBinding, NativeContinuationPin};
 use crate::error::{
@@ -123,11 +124,12 @@ impl AttemptTrigger {
 /// 一旦设置，Provider 在本 attempt 内不得换号或切换 target
 #[derive(Debug, Clone, Default)]
 pub struct AccountAttemptContext {
+    excluded_proxy_endpoints: Vec<crate::upstream::ProxyEndpoint>,
     excluded_accounts: BTreeSet<ProviderAccountId>,
     required_account: Option<ProviderAccountId>,
     state_owner: Option<ProviderAccountStateOwner>,
     credential_recovery_attempted: bool,
-    diagnostic_required_account: bool,
+    eligibility: AccountEligibilityPolicy,
     account_scope: Option<Arc<crate::account::scope::FrozenAccountScope>>,
 }
 
@@ -139,11 +141,12 @@ impl AccountAttemptContext {
         state_owner: Option<ProviderAccountStateOwner>,
     ) -> Self {
         Self {
+            excluded_proxy_endpoints: Vec::new(),
             excluded_accounts,
             required_account,
             state_owner,
             credential_recovery_attempted: false,
-            diagnostic_required_account: false,
+            eligibility: AccountEligibilityPolicy::Enforce,
             account_scope: None,
         }
     }
@@ -152,22 +155,24 @@ impl AccountAttemptContext {
     ///
     /// 诊断只绕过本地的被动可用性投影，不能换号，并继续受账号租约保护
     #[must_use]
-    pub const fn diagnostic(
+    pub fn diagnostic(
         excluded_accounts: BTreeSet<ProviderAccountId>,
-        required_account: ProviderAccountId,
+        target: probe::AccountProbeTarget,
         state_owner: Option<ProviderAccountStateOwner>,
     ) -> Self {
+        let (required_account, eligibility) = target.into_selection();
         Self {
+            excluded_proxy_endpoints: Vec::new(),
             excluded_accounts,
             required_account: Some(required_account),
             state_owner,
             credential_recovery_attempted: false,
-            diagnostic_required_account: true,
+            eligibility,
             account_scope: None,
         }
     }
 
-    /// 附着普通请求认证时冻结的账号范围
+    /// 附着本次尝试的冻结账号范围，包含路由候选的能力限制
     #[must_use]
     pub fn with_account_scope(
         mut self,
@@ -202,12 +207,6 @@ impl AccountAttemptContext {
     #[must_use]
     pub const fn credential_recovery_attempted(&self) -> bool {
         self.credential_recovery_attempted
-    }
-
-    /// 此尝试是否要由真实上游而非本地投影确认固定账号的可用性
-    #[must_use]
-    pub const fn is_diagnostic_required_account(&self) -> bool {
-        self.diagnostic_required_account
     }
 
     #[must_use]
@@ -269,6 +268,8 @@ pub enum ContinuationAttempt {
     ///
     /// 该枚举本身不证明客户端 input 完整，也不授权 Provider 清除 previous-response
     ReplayAny,
+    /// 仅迁移账号绑定，随后要求客户端携带完整历史重放；不得发送当前增量输入
+    RotateForClientReplay,
 }
 
 impl ContinuationAttempt {
@@ -279,6 +280,7 @@ impl ContinuationAttempt {
             Self::Native => "native",
             Self::ReplayOwner => "replay_owner",
             Self::ReplayAny => "replay_any",
+            Self::RotateForClientReplay => "rotate_for_client_replay",
         }
     }
 }
@@ -286,6 +288,7 @@ impl ContinuationAttempt {
 /// Provider 每次执行可见的 request-local context
 #[derive(Debug, Clone)]
 pub struct RequestAttemptContext {
+    account_error_protection: Option<account_protection::ProtectionContext>,
     request_body_limit: Option<usize>,
     lease_metadata: Option<Arc<crate::provider_ports::ProviderLeaseMetadata>>,
     response_control: Option<response_control::ResponseControl>,
@@ -312,6 +315,14 @@ pub struct RequestAttemptContext {
 }
 
 impl RequestAttemptContext {
+    fn with_account_error_protection(
+        mut self,
+        protection: Option<account_protection::ProtectionContext>,
+    ) -> Self {
+        self.account_error_protection = protection;
+        self
+    }
+
     #[must_use]
     pub const fn with_request_body_limit(mut self, bytes: usize) -> Self {
         self.request_body_limit = Some(bytes);
@@ -393,6 +404,7 @@ impl RequestAttemptContext {
     #[must_use]
     pub fn new(request_id: ModelRequestId, client_api_key_ref: ClientApiKeyId) -> Self {
         Self {
+            account_error_protection: None,
             response_control: None,
             request_body_limit: None,
             lease_metadata: None,
@@ -587,7 +599,9 @@ impl AttemptContext {
                     .account_state_owner()
                     .filter(|owner| owner.provider() == provider)
                     .map(|owner| owner.account()),
-                ContinuationAttempt::None | ContinuationAttempt::ReplayAny => None,
+                ContinuationAttempt::None
+                | ContinuationAttempt::ReplayAny
+                | ContinuationAttempt::RotateForClientReplay => None,
             });
         self.request.upstream_adapters.as_ref().map_or(
             Ok(upstream_adapter::UpstreamAdapterSelection::Native),
@@ -777,6 +791,24 @@ impl AttemptContext {
         } else {
             terminal
         };
+        // 保护观察真正的 Provider terminal，先于 attempt 中间件的响应改写
+        let terminal: provider::ProviderMiddlewareTerminal =
+            if let Some(protection) = self.request.account_error_protection.clone() {
+                Box::new(move |operation, headers| {
+                    Box::pin(async move {
+                        let stream = terminal(operation, headers).await?;
+                        Ok(stream
+                            .with_account_error_protection(
+                                protection.store,
+                                protection.policy,
+                                protection.revision,
+                            )
+                            .await)
+                    })
+                })
+            } else {
+                terminal
+            };
         let context = self.middleware_context(
             middleware::MiddlewareMount::Attempt,
             Some(operation.kind()),
@@ -856,7 +888,7 @@ impl AttemptContext {
         self.deadline
     }
 
-    /// 返回密钥准入、账号选择与重试共用的排队预算
+    /// 返回账号选择与后续重试共用的排队预算
     #[must_use]
     pub const fn concurrency_wait_budget(&self) -> &crate::concurrency::ConcurrencyWaitBudget {
         &self.request.concurrency_wait_budget
@@ -870,6 +902,17 @@ impl AttemptContext {
     #[must_use]
     pub const fn excluded_accounts(&self) -> &BTreeSet<ProviderAccountId> {
         self.account.excluded_accounts()
+    }
+
+    #[must_use]
+    pub fn excludes_proxy(&self, proxy: Option<&crate::account::OutboundProxy>) -> bool {
+        !self.account.excluded_proxy_endpoints.is_empty()
+            && proxy.is_some_and(|proxy| {
+                self.account
+                    .excluded_proxy_endpoints
+                    .iter()
+                    .any(|endpoint| proxy.matches_endpoint(endpoint))
+            })
     }
 
     /// 管理端诊断或请求局部恢复 attempt 强制使用的唯一账号
@@ -892,10 +935,15 @@ impl AttemptContext {
     /// 管理端固定账号诊断会跳过本地可用性投影，保留全部租约约束
     #[must_use]
     pub const fn is_diagnostic_required_account(&self) -> bool {
-        self.account.is_diagnostic_required_account()
+        self.account_eligibility().bypasses_local_eligibility()
     }
 
-    /// 普通请求认证时冻结的账号范围；管理端诊断为 `None`
+    #[must_use]
+    pub const fn account_eligibility(&self) -> AccountEligibilityPolicy {
+        self.account.eligibility
+    }
+
+    /// 当前路由候选的冻结账号范围；管理端诊断为 `None`
     #[must_use]
     pub const fn account_scope(&self) -> Option<&Arc<crate::account::scope::FrozenAccountScope>> {
         self.account.account_scope()
@@ -934,11 +982,19 @@ impl AttemptContext {
         model: Option<&str>,
         candidates: &'a [AccountCandidate],
         context: &mut AccountSelectionContext,
+        ownership: policy::AccountScheduleOwnership<'_>,
     ) -> Result<Option<AccountSelection<'a>>, policy::AccountPolicyError> {
         match self.request.request_policy() {
             Some(policy) => {
                 policy
-                    .select_account(self.attempt_index, provider, model, candidates, context)
+                    .select_account(
+                        self.attempt_index,
+                        provider,
+                        model,
+                        candidates,
+                        context,
+                        ownership,
+                    )
                     .await
             }
             None => Ok(crate::account::AccountSelector.select(candidates, context)),
@@ -1245,6 +1301,7 @@ pub struct GatewayEngine<S: ?Sized> {
     store: Arc<S>,
     providers: provider::ProviderRegistry,
     client_retry: Option<Arc<dyn client_retry::ClientRetryStore>>,
+    account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
 }
 
 impl<S: ?Sized> GatewayEngine<S> {
@@ -1254,7 +1311,17 @@ impl<S: ?Sized> GatewayEngine<S> {
             store,
             providers,
             client_retry: None,
+            account_error_protection: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_account_error_protection(
+        mut self,
+        store: Arc<dyn crate::provider_ports::ProviderCooldownPort>,
+    ) -> Self {
+        self.account_error_protection = Some(store);
+        self
     }
 
     #[must_use]

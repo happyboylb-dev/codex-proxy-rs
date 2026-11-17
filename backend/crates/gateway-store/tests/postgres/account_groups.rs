@@ -199,6 +199,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
     let (scope_revision, widened) = keys
         .update_client_key(
             UpdateClientKey {
+                peer_sharing: None,
                 request_profile_override_updates: Default::default(),
                 daily_limit_usd: None,
                 weekly_limit_usd: None,
@@ -225,6 +226,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
     let (restricted_revision, restricted) = keys
         .update_client_key(
             UpdateClientKey {
+                peer_sharing: None,
                 request_profile_override_updates: Default::default(),
                 daily_limit_usd: None,
                 weekly_limit_usd: None,
@@ -441,6 +443,7 @@ async fn group_costs_should_include_statusless_websocket_but_reject_statusless_h
 fn new_key(id: &str, group_ids: Vec<AccountGroupId>) -> NewClientKey {
     let marker = char::from(id.as_bytes().last().copied().unwrap_or(b'k'));
     NewClientKey {
+        peer_sharing: Default::default(),
         request_profile_overrides: Default::default(),
         budget: Default::default(),
         id: client_key_id(id),
@@ -690,9 +693,16 @@ async fn group_costs_follow_current_members_and_pending_source_replacements() {
         }
     }
     assert!(ready, "group fixture must publish rollups");
-    let costs = load_retained_group_costs(&groups).await;
-    assert_eq!(costs[MIXED_GROUP], "3.25");
-    assert_eq!(costs[EMPTY_GROUP], "0");
+    for days in [31_i64, 365, i64::from(u32::MAX)] {
+        sqlx::query("update runtime_settings set usage_retention_days=$1")
+            .bind(days)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let costs = load_retained_group_costs(&groups).await;
+        assert_eq!(costs[MIXED_GROUP], "3.25");
+        assert_eq!(costs[EMPTY_GROUP], "0");
+    }
 
     sqlx::query("update account_group_accounts set account_group_id=$1 where provider_account_id='acct_group_move'")
         .bind(EMPTY_GROUP).execute(&database.pool).await.unwrap();

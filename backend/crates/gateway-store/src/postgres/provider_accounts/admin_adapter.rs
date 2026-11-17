@@ -29,7 +29,7 @@ fn account_capacity(
 #[derive(Clone)]
 pub struct PgAdminAccountStore {
     pub(super) pool: PgPool,
-    accounts: PgProviderAccountRepository,
+    pub(super) accounts: PgProviderAccountRepository,
     observability: PgObservabilityRepository,
     control_plane: PgControlPlaneRepository,
     cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
@@ -43,9 +43,14 @@ impl PgAdminAccountStore {
         cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
         query_budget: ObservabilityQueryBudget,
     ) -> Self {
+        let accounts = PgProviderAccountRepository::new(pool.clone());
+        let accounts = match &cooldowns {
+            Some(port) => accounts.with_account_error_protection(port.clone()),
+            None => accounts,
+        };
         Self {
             pool: pool.clone(),
-            accounts: PgProviderAccountRepository::new(pool.clone()),
+            accounts,
             observability: PgObservabilityRepository::new(
                 pool.clone(),
                 None,
@@ -225,6 +230,36 @@ impl PgAdminAccountStore {
 
 #[async_trait]
 impl AccountStore for PgAdminAccountStore {
+    async fn load_account_record(
+        &self,
+        account_id: &CoreProviderAccountId,
+    ) -> AdminStoreResult<Option<AccountRecord>> {
+        self.accounts
+            .list_provider_account_summaries(None, true, Some(&[account_id.as_str()]), None)
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))?
+            .pop()
+            .map(admin_account_record)
+            .transpose()
+    }
+
+    async fn load_accounts_in_enabled_groups(
+        &self,
+        account_ids: &[CoreProviderAccountId],
+        group_ids: &[AccountGroupId],
+    ) -> AdminStoreResult<Vec<gateway_admin::model::accounts::AccountRecord>> {
+        let ids = account_ids
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect::<Vec<_>>();
+        let records = self
+            .accounts
+            .load_account_summaries_in_enabled_groups(&ids, group_ids)
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))?;
+        records.into_iter().map(admin_account_record).collect()
+    }
+
     async fn account_exists(&self, account_id: &str) -> AdminStoreResult<bool> {
         sqlx::query_scalar("select exists(select 1 from provider_accounts where id = $1)")
             .bind(account_id)
@@ -324,6 +359,11 @@ impl AccountStore for PgAdminAccountStore {
                 let mut account = admin_account_record(summary)?;
                 account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
                 Ok(AccountPageItem {
+                    protection_rules: runtime
+                        .protection_rules
+                        .get(&account.id)
+                        .cloned()
+                        .unwrap_or_default(),
                     capacity: account_capacity(
                         &account,
                         page.default_concurrency,
@@ -383,6 +423,11 @@ impl AccountStore for PgAdminAccountStore {
             )
         })?;
         Ok(Some(AccountPageItem {
+            protection_rules: runtime
+                .protection_rules
+                .get(&account_id)
+                .cloned()
+                .unwrap_or_default(),
             capacity: account_capacity(&account, default_concurrency, runtime.in_flight.as_ref()),
             account,
             projection,
@@ -454,6 +499,26 @@ impl AccountStore for PgAdminAccountStore {
         windows: &[AccountUsageWindowQuery],
     ) -> AdminStoreResult<Vec<AccountUsageWindowResult>> {
         self.usage_by_windows(windows).await
+    }
+
+    async fn quota_documents(
+        &self,
+        account: &gateway_core::account::ProviderAccountId,
+        provider: &gateway_core::routing::ProviderKind,
+        created_at: chrono::DateTime<chrono::Utc>,
+        range: gateway_admin::model::observability::TimeRange,
+        before: Option<&gateway_admin::model::quota_history::QuotaHistoryCursor>,
+    ) -> AdminStoreResult<gateway_admin::model::quota_history::QuotaDocumentPage> {
+        super::quota_history::documents(
+            &self.pool,
+            &self.query_budget,
+            account,
+            provider,
+            created_at,
+            range,
+            before,
+        )
+        .await
     }
 
     async fn load_quota_forecast_history(
@@ -658,10 +723,17 @@ impl AccountStore for PgAdminAccountStore {
         if command.notes.is_some() {
             changed_fields.push("notes".to_owned());
         }
+        if command.name.is_some() {
+            changed_fields.push("name".to_owned());
+        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
                 account_ids: vec![command.account_id.clone()],
+                pauses: Default::default(),
+                quota_settings: None,
+                auto_use_quota_credits: None,
+                name: command.name,
                 notes: command.notes,
                 enabled: Some(command.enabled),
                 concurrency_limit: Some(command.concurrency_limit),
@@ -683,67 +755,6 @@ impl AccountStore for PgAdminAccountStore {
             config_revision,
             account_id,
         })
-    }
-
-    async fn lower_concurrency_limit(
-        &self,
-        account_id: &CoreProviderAccountId,
-        limit: AccountConcurrencyLimit,
-        context: &MutationContext,
-    ) -> AdminStoreResult<Option<AccountUpdateResult>> {
-        let mut transaction = self.pool.begin().await.map_err(|source| {
-            admin_store_error(
-                ENTITY,
-                postgres_unavailable("begin concurrency reduction", source),
-            )
-        })?;
-        let result =
-            async {
-                // 与管理写入采用相同锁顺序；锁住默认值后再检查账号最新设置，避免把旧快照写回
-                let default_limit: i64 = sqlx::query_scalar(
-                "select max_concurrent_per_account from runtime_settings where id = 1 for update"
-            ).fetch_one(&mut *transaction).await
-                .map_err(|source| postgres_unavailable("lock default concurrency", source))?;
-                let changed = sqlx::query_scalar::<_, String>(
-                    "update provider_accounts set concurrency_limit = $2, updated_at = greatest(now(), updated_at)
-                 where id = $1 and enabled = true
-                   and (coalesce(concurrency_limit, $3) = 0 or coalesce(concurrency_limit, $3) > $2)
-                 returning id",
-                )
-                .bind(account_id.as_str())
-                .bind(i64::from(limit.get()))
-                .bind(default_limit)
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(|source| postgres_unavailable("lower account concurrency", source))?;
-                if changed.is_none() {
-                    return Ok(None);
-                }
-                let revision = bump_config_revision_in_transaction(&mut transaction).await?;
-                append_admin_audit_event_in_transaction(
-                    &mut transaction,
-                    mutation_audit(context, MutationAuditOperation::ProviderAccountAdaptConcurrency, account_id.as_str(), vec!["concurrency_limit".to_owned()]),
-                    revision,
-                )
-                .await?;
-                Ok(Some(revision))
-            }
-            .await;
-        let revision = super::repository::finish_admin_transaction(
-            transaction,
-            result,
-            "lower account concurrency",
-        )
-        .await
-        .map_err(|error| admin_store_error(ENTITY, error))?;
-        revision
-            .map(|revision| {
-                Ok(AccountUpdateResult {
-                    config_revision: admin_revision(revision)?,
-                    account_id: account_id.clone(),
-                })
-            })
-            .transpose()
     }
 
     async fn recover_account(
@@ -783,6 +794,7 @@ impl AccountStore for PgAdminAccountStore {
     async fn batch_update_accounts(
         &self,
         command: BatchUpdateAccounts,
+        pauses: gateway_admin::model::accounts::PreparedQuotaPauses,
         context: &MutationContext,
     ) -> AdminStoreResult<AccountsUpdateResult> {
         let account_ids = command
@@ -805,6 +817,11 @@ impl AccountStore for PgAdminAccountStore {
         };
         let mut changed_fields = Vec::new();
         for (changed, field) in [
+            (command.quota_settings.is_some(), "quota_settings"),
+            (
+                command.auto_use_quota_credits.is_some(),
+                "auto_use_quota_credits",
+            ),
             (command.enabled.is_some(), "enabled"),
             (command.concurrency_limit.is_some(), "concurrency_limit"),
             (command.weight.is_some(), "weight"),
@@ -824,6 +841,10 @@ impl AccountStore for PgAdminAccountStore {
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
                 account_ids: command.account_ids,
+                pauses,
+                quota_settings: command.quota_settings,
+                auto_use_quota_credits: command.auto_use_quota_credits,
+                name: None,
                 notes: None,
                 enabled: command.enabled,
                 concurrency_limit: command.concurrency_limit,
@@ -971,6 +992,14 @@ pub(super) fn prepare_import(
         if settings.notes.is_some() {
             changed_fields.push("notes".to_owned());
         }
+        if accounts.len() == 1
+            && settings
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            changed_fields.push("name".to_owned());
+        }
     }
     Ok(ImportProviderAccounts {
         settings,
@@ -1056,6 +1085,9 @@ pub(super) fn prepare_rotation(
         }
         if settings.notes.is_some() {
             changed_fields.push("notes".to_owned());
+        }
+        if settings.name.is_some() {
+            changed_fields.push("name".to_owned());
         }
     }
     Ok(RotateProviderAccount {

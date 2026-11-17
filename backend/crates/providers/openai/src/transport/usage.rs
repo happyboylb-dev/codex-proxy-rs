@@ -277,6 +277,17 @@ const PRICING_RULES: &[PricingRule] = &[
             .with_long_fast(80_000, 300_000, 4_000)
             .with_long_ultrafast(240_000, 900_000, 12_000),
     },
+    // https://developers.openai.com/api/docs/models/gpt-6.1-terra，核验日期 2026-10-27
+    PricingRule {
+        model: "gpt-6.1-terra",
+        pricing: ModelPricing::new(10_000, 50_000, 500)
+            .with_cache_write(125)
+            .with_flex(5_000, 25_000, 250)
+            .with_fast(20_000, 100_000, 1_000)
+            .with_long(20_000, 75_000, 1_000)
+            .with_long_flex(10_000, 37_500, 500)
+            .with_long_fast(40_000, 150_000, 2_000),
+    },
     // https://developers.openai.com/api/docs/models/gpt-6-sol，核验日期 2026-09-24
     PricingRule {
         model: "gpt-6-sol",
@@ -524,8 +535,8 @@ pub fn openai_billing_breakdown(
     usage: OpenAiBillingUsage,
     service_tier: Option<&str>,
 ) -> Option<CalculatedCostBreakdown> {
-    openai_billing_breakdown_with_context(
-        model,
+    token_billing_breakdown_with_context(
+        model_pricing(model),
         usage,
         service_tier,
         usage.input_tokens > LONG_CONTEXT_THRESHOLD,
@@ -541,8 +552,8 @@ pub fn openai_billing_breakdown_with_override(
     service_tier: Option<&str>,
     pricing: Option<&gateway_core::metering::ModelPriceOverride>,
 ) -> Option<CalculatedCostBreakdown> {
-    openai_billing_breakdown_with_context(
-        model,
+    token_billing_breakdown_with_context(
+        model_pricing(model),
         usage,
         service_tier,
         usage.input_tokens > LONG_CONTEXT_THRESHOLD,
@@ -550,8 +561,16 @@ pub fn openai_billing_breakdown_with_override(
     )
 }
 
-fn openai_billing_breakdown_with_context(
-    model: &str,
+/// 其他 API 协议仅使用明确配置的标准 Token 单价，不继承 OpenAI 型号与档位规则
+pub(crate) fn configured_token_billing_breakdown(
+    usage: OpenAiBillingUsage,
+    pricing: &gateway_core::metering::ModelPriceOverride,
+) -> Option<CalculatedCostBreakdown> {
+    token_billing_breakdown_with_context(None, usage, None, false, Some(pricing))
+}
+
+fn token_billing_breakdown_with_context(
+    pricing: Option<ModelPricing>,
     usage: OpenAiBillingUsage,
     service_tier: Option<&str>,
     long_context: bool,
@@ -568,7 +587,6 @@ fn openai_billing_breakdown_with_context(
     }
     let tool_ticks = web_search_amount_ticks(usage)?
         .checked_add(u128::from(usage.file_search_calls).checked_mul(FILE_SEARCH_CALL_TICKS)?)?;
-    let pricing = model_pricing(model);
     let normalized_tier = normalize_service_tier(service_tier);
     let tier = pricing_tier(normalized_tier.as_deref())?;
     let (standard_rates, _) =
@@ -906,7 +924,7 @@ fn reasoning_model(model: &str) -> bool {
     model.starts_with("gpt-5")
         || matches!(
             model,
-            "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6-sol" | "gpt-6-luna"
+            "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna"
         )
         || model.starts_with("o1")
         || model.starts_with("o3")

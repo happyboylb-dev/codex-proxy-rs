@@ -22,6 +22,96 @@ use tower::ServiceExt;
 
 use super::{api_router, authenticated_client, authenticated_client_with_min_versions};
 
+#[tokio::test]
+async fn anthropic_models_use_explicit_headers_and_cursor_pagination() {
+    let router = api_router(ModelsExecution::new()).await;
+    for (path, id, more) in [
+        ("/v1/models?limit=1", "model-a", true),
+        ("/v1/models?limit=1&after_id=model-a", "model-b", false),
+        ("/v1/models?limit=1&before_id=model-b", "model-a", false),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("x-api-key", "sk_models_test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["data"].as_array().unwrap().len(), 1);
+        assert_eq!(body["data"][0]["type"], "model");
+        assert_eq!(body["first_id"], id);
+        assert_eq!(body["last_id"], id);
+        assert_eq!(body["has_more"], more);
+        assert!(body.get("object").is_none());
+    }
+    for path in [
+        "/v1/models?limit=0",
+        "/v1/models?limit=1001",
+        "/v1/models?limit=invalid",
+        "/v1/models?after_id=unknown",
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("authorization", "Bearer sk_models_test")
+                    .header("anthropic-version", "2023-06-01")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+    }
+}
+
+#[tokio::test]
+async fn anthropic_model_detail_keeps_public_model_access() {
+    let router = api_router(ModelsExecution::new()).await;
+    for (path, expected) in [
+        ("/v1/models/model-a", StatusCode::OK),
+        ("/v1/models/unknown", StatusCode::NOT_FOUND),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("x-api-key", "sk_models_test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        if expected == StatusCode::NOT_FOUND {
+            assert_eq!(body["error"]["type"], "not_found_error");
+        }
+        assert_eq!(
+            body["type"],
+            if expected == StatusCode::OK {
+                "model"
+            } else {
+                "error"
+            }
+        );
+    }
+}
+
 pub(super) struct ModelsExecution {
     client: AuthenticatedClient,
     presentation: Option<ModelPresentation>,
@@ -54,6 +144,7 @@ impl ModelsExecution {
                     .to_vec(),
             )
             .with_context_window_tokens(Some(500_000))
+            .with_reasoning_summary(true)
             .with_max_context_window_tokens(Some(900_000))
             .with_image_input(true)
             .with_agent_tools(true, true)
@@ -78,9 +169,9 @@ impl ModelsExecution {
         })
     }
 
-    fn with_cli_min() -> Arc<Self> {
+    pub(super) fn with_cli_min(minimum: &str) -> Arc<Self> {
         Arc::new(Self {
-            client: authenticated_client_with_min_versions("sk_models_test", None, Some("0.40.0")),
+            client: authenticated_client_with_min_versions("sk_models_test", None, Some(minimum)),
             presentation: None,
             native: None,
             requested_versions: Mutex::default(),
@@ -131,6 +222,7 @@ impl ExecutionService for ModelsExecution {
         _client: &'a AuthenticatedClient,
         protocol: &'a str,
         version: &'a str,
+        _peer_route: Option<&'a axum::http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
             assert_eq!(protocol, "codex");
@@ -207,7 +299,9 @@ async fn request_settings_reach_query_terminal_without_mutating_authenticated_ba
             settings: Some(|settings| {
                 let mut runtime = serde_json::to_value(&settings.runtime).unwrap();
                 runtime["model_mappings"] = serde_json::json!({"model-a":"plugin-model"});
-                runtime["concurrency_wait_timeout_seconds"] = serde_json::json!(30);
+                runtime["key_queue_timeout_seconds"] = serde_json::json!(30);
+                runtime["account_queue_timeout_seconds"] = serde_json::json!(30);
+                runtime["switch_account_on_queue_failure"] = serde_json::json!(false);
                 settings.runtime = serde_json::from_value(runtime).unwrap();
                 settings.fast_mode = FastMode::Disabled;
             }),
@@ -319,6 +413,7 @@ async fn native_catalog_preserves_complete_objects_and_only_rewrites_alias_slug(
         "model_messages": {"token_budget": "upstream template", "future_section": [null, {"a": true}]},
         "service_tiers": [{"id": "priority", "name": "Fast", "description": "Official speed tier"}],
         "tool_mode": "code_mode_only", "use_responses_lite": true,
+        "supports_reasoning_summary_parameter": true, "default_reasoning_summary": "detailed",
         "future_field": {"nested": [1, null, "value"]}, "explicit_null": null
     });
     let entry = |model: &str| PublicModelDescriptor::Native {
@@ -440,13 +535,13 @@ async fn models_should_reject_recognized_cli_below_configured_min() {
         .header("user-agent", "codex_cli_rs/0.39.0 (Linux; x86_64)")
         .body(Body::empty())
         .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min())
+    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
         .await
         .oneshot(request)
         .await
         .expect("list models response");
 
-    assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("read version rejection body");
@@ -464,13 +559,13 @@ async fn models_should_reject_recognized_cli_with_invalid_version() {
         .header("user-agent", "codex-cli/not-a-version")
         .body(Body::empty())
         .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min())
+    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
         .await
         .oneshot(request)
         .await
         .expect("list models response");
 
-    assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("read version rejection body");
@@ -495,7 +590,7 @@ async fn models_should_reject_desktop_below_its_configured_min() {
         .await
         .expect("list models response");
 
-    assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("read version rejection body");
@@ -513,7 +608,7 @@ async fn models_should_allow_cli_at_its_configured_min() {
         .header("user-agent", "codex_cli_rs/0.40.0 (Linux; x86_64)")
         .body(Body::empty())
         .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min())
+    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
         .await
         .oneshot(request)
         .await
@@ -529,7 +624,7 @@ async fn models_should_leave_unknown_clients_unrestricted() {
         .header("user-agent", "curl/8.14.1")
         .body(Body::empty())
         .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min())
+    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
         .await
         .oneshot(request)
         .await
@@ -559,6 +654,8 @@ async fn models_should_encode_provider_profiles_for_current_codex_clients() {
     );
     assert_eq!(model["slug"], "grok-4.5");
     assert_eq!(model["default_reasoning_level"], "medium");
+    assert_eq!(model["supports_reasoning_summary_parameter"], true);
+    assert_eq!(model["default_reasoning_summary"], "auto");
     assert_eq!(model["context_window"], 500_000);
     assert_eq!(model["max_context_window"], 900_000);
     assert_eq!(model["apply_patch_tool_type"], "freeform");
@@ -592,6 +689,40 @@ async fn models_should_encode_provider_profiles_for_current_codex_clients() {
             }
         ])
     );
+}
+
+#[tokio::test]
+async fn models_should_keep_reasoning_effort_independent_from_summary_support() {
+    for summary in [None, Some(false), Some(true)] {
+        let mut presentation = ModelPresentation::default()
+            .with_reasoning(Some("low".into()), vec!["low".into(), "high".into()]);
+        if let Some(summary) = summary {
+            presentation = presentation.with_reasoning_summary(summary);
+        }
+        let response = api_router(ModelsExecution::with_presentation(presentation))
+            .await
+            .oneshot(authorized_request("/v1/models?client_version=0.166.0"))
+            .await
+            .expect("Codex catalog response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let model = &value["models"][0];
+        assert_eq!(model["default_reasoning_level"], "low");
+        assert_eq!(model["supported_reasoning_levels"][1]["effort"], "high");
+        assert_eq!(
+            model["supports_reasoning_summary_parameter"],
+            summary.unwrap_or(false)
+        );
+        assert_eq!(
+            model["default_reasoning_summary"],
+            if summary == Some(true) {
+                "auto"
+            } else {
+                "none"
+            }
+        );
+    }
 }
 
 #[tokio::test]
@@ -685,7 +816,7 @@ async fn model_detail_should_hide_unknown_models() {
 
 #[tokio::test]
 async fn models_should_authenticate_before_applying_the_version_gate() {
-    let response = api_router(ModelsExecution::with_cli_min())
+    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
         .await
         .oneshot(
             Request::get("/v1/models")

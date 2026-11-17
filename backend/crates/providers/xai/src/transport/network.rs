@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use crate::credential::discovery::MAX_OAUTH_RESPONSE_BYTES;
+use crate::oauth_http::MAX_OAUTH_RESPONSE_BYTES;
 use crate::{
     GrokBillingRequest, GrokBillingTransport, GrokBillingTransportError,
     GrokBillingTransportErrorKind, GrokBillingTransportFuture, GrokBillingTransportResponse,
@@ -34,7 +34,9 @@ use gateway_core::event::UpstreamHttpVersion;
 use gateway_core::upstream::UpstreamSendState;
 
 use super::egress::{EgressCache, MAX_CACHED_EGRESS_STATES};
-use super::{GrokQuotaFailureKind, classify_grok_quota_failure, scrub_account_fingerprints};
+use super::upstream_error::{
+    GrokQuotaFailureKind, classify_grok_quota_failure, scrub_account_fingerprints,
+};
 use gateway_core::account::OutboundProxy;
 
 pub(crate) const OFFICIAL_OAUTH_HOST: &str = "auth.x.ai";
@@ -422,14 +424,19 @@ impl GrokInferenceTransport for ReqwestGrokInferenceTransport {
             }
             let dns_observer = Arc::new(RequestDnsObserver::default());
             let headers_started_at = Instant::now();
-            let response = REQUEST_DNS_OBSERVER
-                .scope(Arc::clone(&dns_observer), builder.send())
-                .await
-                .map_err(|error| {
-                    classify_inference_reqwest_error(error).with_transport_metrics(
-                        inference_transport_metrics(client_cache_status, None, &dns_observer),
-                    )
-                })?;
+            let response =
+                REQUEST_DNS_OBSERVER
+                    .scope(Arc::clone(&dns_observer), builder.send())
+                    .await
+                    .map_err(|error| {
+                        classify_inference_reqwest_error(
+                            error,
+                            request.binding().outbound_proxy().is_some(),
+                        )
+                        .with_transport_metrics(
+                            inference_transport_metrics(client_cache_status, None, &dns_observer),
+                        )
+                    })?;
             let transport_metrics = inference_transport_metrics(
                 client_cache_status,
                 Some(elapsed_millis(headers_started_at.elapsed())),
@@ -687,6 +694,10 @@ fn build_official_client(
     timeout: Option<Duration>,
     proxy: Option<&OutboundProxy>,
 ) -> Result<Client, GrokReqwestTransportBuildError> {
+    let target = Url::parse(&format!("https://{}", dns_policy.allowed_host))
+        .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?;
+    let proxy = gateway_egress::for_destination(proxy, &target)
+        .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?;
     let mut builder = Client::builder()
         // 工作区可能同时启用 native-tls；与官方 Grok CLI 一样显式固定 rustls，避免握手画像漂移
         .use_rustls_tls()
@@ -999,7 +1010,10 @@ fn inference_http_diagnostic(error: &reqwest::Error) -> ProviderDiagnostic {
         .with_io_cause(error)
 }
 
-fn classify_inference_reqwest_error(error: reqwest::Error) -> GrokInferenceTransportError {
+fn classify_inference_reqwest_error(
+    error: reqwest::Error,
+    uses_account_proxy: bool,
+) -> GrokInferenceTransportError {
     let (kind, send_state) = if error.is_builder() {
         (
             GrokInferenceTransportErrorKind::Protocol,
@@ -1021,8 +1035,12 @@ fn classify_inference_reqwest_error(error: reqwest::Error) -> GrokInferenceTrans
             UpstreamSendState::Ambiguous,
         )
     };
-    let failure = GrokInferenceTransportError::new(kind, send_state)
-        .with_diagnostic(inference_http_diagnostic(&error));
+    let mut diagnostic = inference_http_diagnostic(&error);
+    if uses_account_proxy && error.is_connect() {
+        diagnostic =
+            diagnostic.with_proxy_hint(gateway_core::error::ProxyConnectionHint::CheckProxy);
+    }
+    let failure = GrokInferenceTransportError::new(kind, send_state).with_diagnostic(diagnostic);
     with_inference_reqwest_source(failure, error)
 }
 
@@ -1150,6 +1168,12 @@ async fn classify_inference_status(
         ))
         .with_classification("upstream", diagnostic_code),
     );
+    error = error.with_upstream_failure_fields(gateway_core::upstream::UpstreamFailureFields {
+        status: Some(status_code),
+        code: metadata.original_code,
+        error_type: metadata.original_error_type,
+        message: metadata.original_message,
+    });
     let upstream_code = metadata.code;
     if let Some(message) = metadata.client_message.as_deref() {
         error = error.with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
@@ -1175,6 +1199,9 @@ async fn classify_inference_status(
 
 #[derive(Default)]
 struct InferenceErrorMetadata {
+    original_code: Option<String>,
+    original_error_type: Option<String>,
+    original_message: Option<String>,
     code: Option<String>,
     error_type: Option<String>,
     message: Option<String>,
@@ -1307,6 +1334,15 @@ fn inference_error_metadata(body: &[u8]) -> InferenceErrorMetadata {
         .and_then(|error| first_string(error, &["message", "error"]))
         .or_else(|| first_string(root, &["message", "error"]));
     InferenceErrorMetadata {
+        original_code: nested
+            .and_then(|error| first_raw_string(error, &["code", "error_code"]))
+            .or_else(|| first_raw_string(root, &["code", "error_code"])),
+        original_error_type: nested
+            .and_then(|error| first_raw_string(error, &["type", "error_type"]))
+            .or_else(|| first_raw_string(root, &["type", "error_type"])),
+        original_message: nested
+            .and_then(|error| first_raw_string(error, &["message", "error"]))
+            .or_else(|| first_raw_string(root, &["message", "error"])),
         code: nested
             .and_then(|error| first_string(error, &["code", "error_code"]))
             .or_else(|| first_string(root, &["code", "error_code"])),
@@ -1316,6 +1352,13 @@ fn inference_error_metadata(body: &[u8]) -> InferenceErrorMetadata {
         client_message: message.clone(),
         message,
     }
+}
+
+fn first_raw_string(object: &serde_json::Map<String, Value>, fields: &[&str]) -> Option<String> {
+    fields
+        .iter()
+        .find_map(|field| object.get(*field).and_then(Value::as_str))
+        .map(str::to_owned)
 }
 
 fn first_string(object: &serde_json::Map<String, Value>, fields: &[&str]) -> Option<String> {

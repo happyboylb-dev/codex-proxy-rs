@@ -17,11 +17,15 @@
 /.runtime/
 *.log
 
+# Local planning documents
+/docs/plans/
+
 # Local configuration and secrets
 /deploy/config.yaml
 .env
 .env.*
 !.env.example
+!/frontend/.env
 
 # Editors and operating systems
 /.idea/
@@ -34,6 +38,7 @@ Thumbs.db
 
 # Local tools and worktrees
 /.codegraph/
+/.playwright-cli/
 /.codex-ws-audit/
 /.reasonix/
 /.claude

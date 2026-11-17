@@ -12,10 +12,10 @@
 </div>
 
 在管理端「主题」中调整颜色、字号、圆角和组件样式，保存后应用到当前浏览器。
-设置保存在浏览器本地，不会同步到服务器或其他设备。只想换配色时，选择预置主题即可
+设置保存在浏览器本地，不会同步到服务器或其他设备。只想换配色时，选择品牌色预置即可
 
 下文说明实现和扩展方式。颜色使用 Ant Design 十阶色板与项目的明暗角色规则，
-中性表面从背景和文字 Seed 派生；Vue 组件通过 CSS Variables 与 Tailwind CSS 4 使用这些值。
+中性表面从当前底色和文字基色派生；Vue 组件通过 CSS Variables 与 Tailwind CSS 4 使用这些值。
 项目不依赖 Ant Design 组件库或 CSS-in-JS
 
 > [!IMPORTANT]
@@ -26,9 +26,8 @@
 
 - **Seed 与 Map 可追踪**：主色和功能色均按 Ant Design 从 Seed 派生 P1-P10；浅色 P6 等于 Seed，深色 P6
   经过暗色色板适配。全局 `colorPrimary` 保留原始 Seed；功能色 Base 保留 P6。文字和按钮组件可在派生层做对比度校正，Seed 不随之改写
-- **主色与表面分离**：品牌色负责交互和强调，页面、容器、浮层与文字由独立的背景和文本 Seed 派生
-- **语义独立**：`success`、`warning`、`error`、`info` 不随品牌色隐式改变；未显式配置 `link`
-  时跟随 `primary`，显式配置后独立派生
+- **主色与表面分离**：品牌色负责交互和强调，页面、容器与浮层使用预设底色或自定义背景，文字由文本 Seed 派生
+- **语义独立**：成功、警告、错误、信息和链接色各自派生，不随品牌色改变
 - **无边设计**：默认依靠表面色差、间距和轻阴影表达层级；边框只用于焦点、错误和必要分隔
 - **运行时可定制**：用户输入在浏览器中实时派生，因此使用 CSS Variables，不使用构建时 SCSS 变量
 - **单一事实源**：Store 只保存最小配置，所有 Map、Alias 与未覆盖的 Component Token 均由纯函数生成
@@ -42,12 +41,11 @@
 
 - **先沿用已有设计**：先看原页面和最接近的同类实现，复用布局、控件、操作位置与状态展示，新增能力优先融入原有操作路径
   只有现有设计无法承载本次任务时才改变结构，并说明具体问题，不以个人审美或设计技能中的通用建议为由重做页面
+- **按作用范围摆放操作**，例如单行操作沿用表格已有的行操作区，整表操作沿用列表工具栏。同层内容沿用相邻区域的对齐边线，同组控件保持一致的间距，换行后仍能看出标签、控件与操作的对应关系
+- **页面文案言简意赅**，控件含义清楚就省去说明。必要的限制、失败原因和操作后果就近简述，用法和示例放在文档中
 - **文案不使用句号和分号**：自行编写的标题、标签、按钮、表单帮助、空状态、提示和错误文案不使用 `。`、句末 `.`、`；` 或 `;`，优先写成短语或简短分句
   需要表达多个要点时，按内容关系拆成字段、短行或列表，不把长段落机械替换成逗号串
   这项约定针对界面文案，URL、版本号、小数、代码、原始日志和用户输入保留原样
-- **页面直显以简洁为主**：标题、标签、按钮使用简短明确的名称或动作，说明只补必要信息，不重复标题、字段值和操作已能表达的内容，不同时用多种说明形式解释同一事实
-  页面保留当前决策必需的短提示，详细规则、背景原因、示例和低频帮助优先收进已有 Popover 或就近的帮助入口，不把实现细节写成用户教程
-  重要说明可以在 Popover 中展开，但影响当前选择的关键限制、错误原因和不可逆后果需在操作处保留简明提示，不能全部藏起来
 - **按内容选择提示方式**：Tooltip 用于短名称或单句补充，Popover 用于需要阅读、多段说明或含链接的内容，复用项目现有组件
   帮助入口需可识别、可通过键盘和触屏打开，图标提供可访问名称，不依赖悬停才能读到必要内容
 - **避免大字报**：不堆叠超大标题、口号、整屏介绍、重复副标题或大段说明卡片，页面尽快进入数据、筛选和操作
@@ -71,6 +69,8 @@
 
 应用使用 Vue I18n Composition API，语言标识为 `en`、`zh-Hans`、`zh-Hant`。资源按领域存放在 `frontend/src/i18n/locales/`，使用 `领域.功能.用途` 的语义 key，例如 `accounts.connectionTest.description`，三种语言保持相同 key 和具名参数
 
+默认语言为简体中文，浏览器本地保存的有效语言选择优先；未保存选择、保存值无效或存储不可用时使用简体中文
+
 业务语言包及对应 UI 文案按语言加载，首次只加载当前语言，加载成功后缓存资源。缺失消息显示为空，不回退到其他语言或显示 key；切换时语言包加载失败则保留当前语言
 
 - 标签、帮助、ARIA、通知和图表显式取消息；列定义、选项和展示投影使用响应式计算，不把翻译结果存进业务数据
@@ -88,12 +88,12 @@
 
 ```mermaid
 flowchart LR
-  A[Pinia 持久化配置] --> B[resolveTheme]
+  A[Pinia 持久化配置] --> B[createTheme]
   B --> C[Seed Token]
   C --> D[Map Token]
   D --> E[Alias Token]
   E --> F[Component Token]
-  F --> G[#cp-runtime-theme]
+  F --> G[#z-runtime-theme]
   G --> H[Vue / Tailwind / ECharts]
 
   B --> I[Theme Editor 草稿]
@@ -117,7 +117,7 @@ flowchart LR
 [SDK 页面与宿主桥](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#页面宿主桥-v2)。
 `theme/` 根目录只保留公开入口 `index.ts` 和唯一类型文件 `types.ts`；内部实现按 `core/`、`derive/`、`runtime/` 分层，不增加嵌套 barrel。
 纯派生模块不访问 DOM，`theme/runtime/browser.ts` 不包含派生规则，Theme Store 不复制算法。
-普通 Map 字段按 camelCase → kebab-case 统一生成 `--cp-*`；Semantic 与 Preset Color 仅维护各自的短角色表。
+普通 Map 字段按 camelCase → kebab-case 统一生成 `--z-*`；Semantic 与 Preset Color 仅维护各自的短角色表。
 `ThemeTokenName` 在 `types.ts` 中由 Map 契约推导，无需手写重复的联合类型和对象映射
 
 下文未带宿主路径的 `theme/`、`styles/` 均指 `codex-proxy-ui/src/` 下的目录，联调入口见[开发文档](development.md#源码联调)
@@ -136,6 +136,7 @@ Seed 是用户配置与持久化的最小事实：
 
 ```ts
 type ThemeMode = 'system' | 'light' | 'dark'
+type ThemePresetId = 'default' | 'soft'
 type ThemeColorId = 'relay-blue' | 'deep-teal' | 'signal-violet' | 'graphite' | 'custom'
 
 interface ThemeCustomization {
@@ -155,7 +156,11 @@ interface ThemeCustomization {
 
 表格行高与卡片圆角通过 `customization.component` 的 `tableRowHeight`、`cardBorderRadius` 配置，属于组件尺寸覆盖
 
-持久化键为 `codex-proxy-rs-theme`。Store 不保存完整色板或 CSS Variables，损坏的模式、颜色与自定义值会在
+切换内置主题预设会更新草稿中的品牌色、材质、尺寸与风格，保留明暗模式以及「功能色与中性色」的设置；保存后应用到管理端
+
+表面材质可单独选择：`default` 使用简洁表面，`soft` 使用柔和光影。材质只影响表面高光、渐变与阴影，不改变配色、圆角、字号或组件尺寸
+
+持久化键为 `codex-proxy-rs-theme`，`themePreset` 缺省为 `default`。Store 不保存完整色板或 CSS Variables，损坏的模式、预设、颜色与自定义值会在
 初始化时规范化并回退到默认配置
 
 ### Map Token
@@ -199,10 +204,8 @@ Preset 的实心色使用 P6，普通 Container、Strong Container 与边界按 
 - `colorText / Heading / Secondary / Tertiary / Quaternary / Disabled`
 - `colorBorder / BorderSecondary / Split / Shadow`
 
-中继蓝使用稳定的浅色 / 深色中性基线；深海青、古风色与石墨预置额外提供各自的 `colorBgBase`、`colorTextBase`
-画像，自定义主色则只向通用中性基线注入少量色温。默认浅色采用中性锚点，默认深色使用 HSL 色调派生；带色温
-主题按外观距离平滑过渡到背景和文字 Seed 的 RGB 混色结果。稳定锚点用于 Surface 与 Shadow，Component 从角色派生，
-所有预置、自定义 Seed 和用户覆盖仍进入同一条算法，不在页面或组件中追加 HEX 特判。
+编辑器中的背景和文字基色只随明暗模式或手动设置改变。未指定 `colorBgBase` 时，页面、卡片和浮层从当前预设的明暗底色派生；无预设底色时使用模式默认值。手动设置 `colorBgBase` 后，两个模式均以该值为底色，直至单项恢复
+默认浅色采用中性锚点，默认深色使用 HSL 色调派生；自定义中性色按外观距离平滑过渡到背景和文字 Seed 的 RGB 混色结果。
 Input、阴影与其他 Component Token 从 Fill、Surface、Primary 和 Semantic 派生，不在常量文件维护整套颜色表
 
 正常文字同时检查 Layout、Container、Elevated、文字交互背景、三级 Fill，以及控件透明填充在各宿主上的合成色
@@ -213,20 +216,20 @@ Quaternary；主按钮白字与功能色文字遵循各自的容器配对规则
 
 ### Alias Token
 
-Alias 按视觉角色命名，使用 `--cp-` 命名空间；整体分层对齐 Ant Design，并以 Container / On Container 表达成对的
+Alias 按视觉角色命名，使用 `--z-` 命名空间；整体分层对齐 Ant Design，并以 Container / On Container 表达成对的
 语义表面与前景：
 
 | 角色 | CSS Token | 主要消费者 |
 | --- | --- | --- |
-| 品牌交互 | `--cp-color-primary*` | 主操作、选中态、焦点与强调 |
-| 链接 | `--cp-color-link*` | 普通文本链接 |
-| 表面 | `--cp-color-bg-*` | 页面、容器、浮层和遮罩 |
-| 填充 | `--cp-color-fill-*` | 轨道、弱背景和静态层级 |
-| 文字 | `--cp-color-text*` | 标题、正文和辅助信息 |
-| 选择 | `--cp-control-item-bg-active*` | Segmented、Select 和选择控件 |
-| 焦点 | `--cp-control-outline` | 键盘焦点和输入反馈 |
-| 功能色 | `--cp-color-info / success / warning / error-*` | 系统反馈与状态 |
-| 预设彩色 | `--cp-color-{blue,cyan,green,orange,purple,red}-{container,container-strong,border,solid,text,on-container}` | 分类标签与数据强调 |
+| 品牌交互 | `--z-color-primary*` | 主操作、选中态、焦点与强调 |
+| 链接 | `--z-color-link*` | 普通文本链接 |
+| 表面 | `--z-color-bg-*` | 页面、容器、浮层和遮罩 |
+| 填充 | `--z-color-fill-*` | 轨道、弱背景和静态层级 |
+| 文字 | `--z-color-text*` | 标题、正文和辅助信息 |
+| 选择 | `--z-control-item-bg-active*` | Segmented、Select 和选择控件 |
+| 焦点 | `--z-control-outline` | 键盘焦点和输入反馈 |
+| 功能色 | `--z-color-info / success / warning / error-*` | 系统反馈与状态 |
+| 预设彩色 | `--z-color-{blue,cyan,green,orange,purple,red}-{container,container-strong,border,solid,text,on-container}` | 分类标签与数据强调 |
 
 Alias 不在页面中追加修色；中性与彩色文字在派生层执行各自的背景配对约束。Component
 Token 直接覆盖时不会自动重算同组件的其他状态；需要保持梯度关系时应修改 Seed，而不是逐个覆盖 Map Token
@@ -237,16 +240,18 @@ Token 直接覆盖时不会自动重算同组件的其他状态；需要保持�
 
 | 组件 | 代表 Token |
 | --- | --- |
-| Button | `--cp-button-primary-color / bg / hover-bg / active-bg`、`--cp-button-secondary-bg / hover-bg / active-bg` |
-| IconButton | `--cp-icon-button-secondary-bg / hover-bg / active-bg` |
-| Input | `--cp-input-bg / hover-bg / active-bg / error-active-bg` 与对应 Shadow |
-| Menu | `--cp-menu-item-selected-bg` |
-| Popover | `--cp-popover-header-bg` |
-| Table | `--cp-table-row-bg / stripe-bg / hover-bg / selected-bg / selected-hover-bg / height` |
-| Card | `--cp-card-bg / border-radius / shadow` |
-| Layout | `--cp-layout-sider-bg / shadow` |
-| Scrollbar | `--cp-scrollbar-thumb-bg / hover-bg` |
-| BrandMark | `--cp-brand-mark-bg` |
+| Button | `--z-button-primary-color / bg / hover-bg / active-bg`、`--z-button-secondary-bg / hover-bg / active-bg` |
+| IconButton | `--z-icon-button-secondary-bg / hover-bg / active-bg` |
+| Input | `--z-input-bg / hover-bg / active-bg / error-active-bg` 与对应 Shadow |
+| Menu | `--z-menu-item-selected-bg / bg-image / shadow` |
+| Popover | `--z-popover-header-bg`、`--z-popover-shadow` |
+| Table | `--z-table-row-bg / stripe-bg / hover-bg / selected-bg / selected-hover-bg / height` |
+| Card | `--z-card-bg / bg-image / border-radius / shadow` |
+| Layout | `--z-layout-sider-bg / bg-image / border-radius / shadow` |
+| Scrollbar | `--z-scrollbar-thumb-bg / hover-bg` |
+| BrandMark | `--z-brand-mark-bg` |
+
+管理端侧栏由 UI 库的 `ZSidebar` 提供容器、折叠展示、两级导航与选中状态。应用提供菜单数据、品牌和底部操作插槽，在 `select` 中执行路由或插件导航；移动端遮罩与模态焦点由宿主布局持有
 
 组件状态由 UI 库的 Component 派生层统一生成，页面不维护混色系数：
 
@@ -277,15 +282,23 @@ Purple Strong Container 或 Purple Solid；同一组颜色仍由运行时色板�
 
 ## 预置主题
 
-| ID | 名称 | 主色 | 交互方向 |
-| --- | --- | --- | --- |
-| `relay-blue` | 中继蓝 | `#5983F4` | 清晰可信的冷蓝强调 |
-| `deep-teal` | 深海青 | `#0E7C72` | 冷静低饱和的青色强调 |
-| `signal-violet` | 古风色 | `#A0583D` | 温厚克制的赭色强调 |
-| `graphite` | 石墨 | `#525B66` | 近单色的灰色强调 |
+### 表面材质
 
-预置主题改变品牌主色，并可提供与该品牌匹配的浅色 / 深色背景和文字 Seed；不改变字号、密度、圆角或布局。
-所有预置与自定义主题走同一条 Surface、Map、Alias 与 Component 派生链路，不存在页面级特判
+| ID | 名称 | 推荐品牌色 | 表面 |
+| --- | --- | --- | --- |
+| `default` | 默认 | 星津夜航 | 简洁表面与轻量阴影 |
+| `soft` | 柔光 | 星津夜航 | 表面高光、渐变与分层阴影 |
+
+### 主题预设
+
+| 配色 ID | 名称 | 主色 | 推荐材质与组件 |
+| --- | --- | --- | --- |
+| `relay-blue` | 星津夜航 | `#5983F4` | 默认材质，标准控件与表格 |
+| `deep-teal` | 水墨江汀 | `#50605E` | 默认材质，6px 卡片圆角与 60px 表格行高 |
+| `signal-violet` | 粉墙回廊 | `#D395A8` | 默认材质，14px 正文与 68px 表格行高 |
+| `graphite` | 朱阙金瓦 | `#A34537` | 柔光，12px 卡片圆角与 54px 表格行高 |
+
+单独编辑品牌主色不改变尺寸和风格。预置与自定义主题使用相同的 Surface、Map、Alias 与 Component 派生链路
 
 ## 运行时架构
 
@@ -306,13 +319,17 @@ Theme Store 统一读取持久化配置并初始化主题，首个 Vue 组件渲
 
 ### CSS Variables 提交
 
+主题内部和持久化配置使用 `color-primary`、`input-bg` 等语义 Token 名，不包含 CSS 前缀。
+UI 构建插件 `CodexProxyUI({ themePrefix: 'z' })` 同时配置变量生成与样式引用，默认前缀为 `z`；
+它与组件导出名、DOM 类名和 utility 类名独立，修改后需重新构建。配置方式见 UI 的[主题定制](../modules/ui/playground/guide/theme.md#自定义主题前缀)
+
 全局主题由 `<head>` 中唯一的运行时样式节点承载：
 
 ```html
-<style id="cp-runtime-theme">
+<style id="z-runtime-theme">
 :root[data-theme='dark'][data-theme-color='relay-blue'] {
   color-scheme: dark;
-  --cp-color-bg-layout: #0B111C;
+  --z-color-bg-layout: #0B111C;
   /* 其余 Map、Alias 与 Component Token */
 }
 </style>
@@ -322,14 +339,15 @@ Theme Store 统一读取持久化配置并初始化主题，首个 Vue 组件渲
 全局弹窗通过 Teleport 挂到 `body` 后仍继承根变量
 
 > [!NOTE]
-> Theme Editor 预览是例外：草稿 Token 以内联变量写在影子环境的局部根节点上，仅影响预览，不污染已保存主题
+> Theme Editor 预览是例外：草稿 Token 经 `createThemeVars()` 转换后以内联变量写在影子环境的局部根节点上，仅影响预览，不污染已保存主题
 
 ### 切换与图表
 
 - 用户主动切换时，以点击位置为圆心运行 View Transition；不支持时使用 180ms 颜色过渡
 - 初始化、系统主题变化或减少动态效果时直接提交，不播放扩散动画
 - 每次有效提交只增加一次 `themeRevision`，相同签名不会重复刷新
-- `useThemeColor()` 在正式页面读取根 CSS Variables，在影子预览中优先读取注入的局部 Token
+- `useThemeColor()` 接收语义 Token 名，通过 `getThemeVarName()` 读取当前前缀下的 CSS Variables；影子预览优先读取注入的局部变量
+- 插件桥接传递语义 Token，由插件构建元数据指定的前缀生成 CSS 变量，宿主与插件可独立配置
 - 图表 Option 在主题 revision 或预览 Token 改变后重算，`BaseChart` 通过 `setOption` 更新现有 Canvas
 
 ## 主题编辑器
@@ -342,7 +360,8 @@ Theme Store 统一读取持久化配置并初始化主题，首个 Vue 组件渲
 
 | 区域 | 能力 |
 | --- | --- |
-| 全局 / 颜色 | 模式、预置、自定义主色、功能色、链接、基础文本与背景、派生变量查看 |
+| 全局 / 预设 | 模式、完整主题预设、表面材质 |
+| 全局 / 颜色 | 自定义主色、功能色、链接、基础文本与背景、派生变量查看 |
 | 全局 / 尺寸 | 字号、基础间距、尺寸步长、控件高度 |
 | 全局 / 风格 | 通用圆角、阴影强度 |
 | 组件 | Action、Form、Surface、Data Display、Navigation、Layout |
@@ -367,7 +386,8 @@ Store 在其他入口发生变化时更新保存基线；没有未保存修改�
 ### 隔离预览
 
 [`ThemePreviewScope.vue`](../frontend/src/views/theme/components/ThemePreviewScope.vue) 创建开放 Shadow Root，复制应用
-样式，并把预览内容 Teleport 到影子根中。预览可独立切换浅色和深色，不受外层主题影响
+样式，并把预览内容 Teleport 到影子根中。预览可独立切换浅色和深色，不受外层主题影响。
+画布和操作控件先显示，选中的预览内容异步加载，就绪前画布留空，资源加载完成后同步影子根样式
 
 - **首页画板**复用真实 `DashboardContent` 和固定 fixture，不请求接口，也不启动自动刷新
 - **组件概览**展示基础组件、表格、空状态、骨架、浮层和菜单等关键状态
@@ -379,24 +399,24 @@ Store 在其他入口发生变化时更新保存基线；没有未保存修改�
 
 ### CSS Token
 
-- 全局 Token：`--cp-color-bg-container`、`--cp-font-size`
-- Component Token：`--cp-table-row-hover-bg`、`--cp-input-active-shadow`
-- Preset Color Token：`--cp-color-purple-container-strong`、`--cp-color-cyan-on-container`
+- 全局 Token：`--z-color-bg-container`、`--z-font-size`
+- Component Token：`--z-table-row-hover-bg`、`--z-input-active-shadow`
+- Preset Color Token：`--z-color-purple-container-strong`、`--z-color-cyan-on-container`
 - 业务组件按[通用颜色消费](#通用颜色消费)选择角色，不在主题层声明业务域名称
-- Map 与 Component 字段由 `theme/core/tokens.ts` 统一生成 CSS Token；禁止在解析器中再写平行的逐项映射表
+- Map 与 Component 字段由 `theme/core/tokens.ts` 统一生成语义 Token，运行时通过 `createThemeVars()` 输出 CSS 变量；禁止在解析器中再写平行的逐项映射表
 - 不使用 `accent`、`soft`、`current`、`subtle` 等与现有角色重叠的平行词汇
 
 ### Vue 与 Tailwind CSS 4
 
-组件优先使用 `bg-cp-*`、`text-cp-*`、`shadow-cp-*`、`rounded-cp-*` 等由 `@theme inline` 暴露的 utility：
+组件优先使用 `bg-z-*`、`text-z-*`、`shadow-z-*`、`rounded-z-*` 等由 `@theme inline` 暴露的 utility：
 
 ```vue
-<section class="rounded-cp-card bg-cp-bg-container text-cp-text shadow-cp-card">
+<section class="rounded-z-card bg-z-bg-container text-z-text shadow-z-card">
   ...
 </section>
 ```
 
-仅当值需要在 CSS 函数、SVG 或局部派生中参与计算时，直接读取 `var(--cp-*)`。不在页面组件中重新实现色阶、
+仅当值需要在 CSS 函数、SVG 或局部派生中参与计算时，CSS 中直接读取 `var(--z-*)`，JavaScript 中通过 `getThemeVarName()` 生成变量名。不在页面组件中重新实现色阶、
 对比度或明暗算法
 
 共享包的 `styles/tailwind.css` 是唯一 `@theme inline` 注册表，只注册 Tailwind 名称，不保存主题值。注册表按基础、排版、颜色、圆角、阴影、间距与尺寸排序；
@@ -416,15 +436,20 @@ utility / arbitrary variant；Vue Transition、跨浏览器 Range、动态富文
 - 表格斑马纹使用 `table-row-stripe-bg`；选中行悬停使用 `table-row-selected-hover-bg`，不被普通 Hover 覆盖
 - 结构化浮层头部使用 `popover-header-bg`，明暗模式分别检查它与表格背景的区分
 - Card 和选项默认不增加装饰性边框；键盘焦点必须保留可见反馈
+- 帮助与说明图标常态、Hover 和 Active 均保持透明背景，按钮使用 `variant="link"`，保留键盘焦点反馈；已有说明浮层时不重复显示原生 `title` 提示
 - 阴影保持中性，`shadowStrength` 只调节层级强弱，不给阴影染品牌色
 
 ## 扩展指南
 
 ### 增加预置主题
 
+在 UI 库的 `themeProfiles` 中为每个配色 ID 配置材质与 `ThemeCustomization`。内置预设不指定功能色与中性色。设置页通过 `resolveThemeProfile` 应用预设，保留预设未指定的颜色；选中状态由同一结果推导。材质由组件 Token 派生层实现
+
+单独增加品牌配色：
+
 1. 在 `ThemeColorPresetId` 增加稳定 ID
-2. 在 `THEME_COLOR_PRESETS` 声明名称、描述与主色 Seed
-3. 不新增页面特判，确认预置可通过同一 `resolveTheme()` 派生
+2. 在 `themeColorPresets` 声明名称、描述与主色 Seed；需要独立底色时在 `PRESET_SURFACE_BACKGROUNDS` 中指定浅色和深色值
+3. 不新增页面特判，确认预置可通过同一 `createTheme()` 派生
 4. 在浅色、深色和系统模式下检查文本、浮层、Input、表格与图表
 
 ### 增加全局 Seed 或 Alias

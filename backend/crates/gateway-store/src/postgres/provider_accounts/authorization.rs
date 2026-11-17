@@ -46,6 +46,14 @@ impl PgAdminAccountStore {
                     .commit()
                     .await
                     .map_err(|source| unavailable_receipt().with_source(source))?;
+                if let Some(revision) = outcome.result.credential_revision {
+                    self.accounts
+                        .advance_protection_revision(
+                            outcome.result.account_id.as_str(),
+                            store_revision(revision)?,
+                        )
+                        .await;
+                }
                 Ok(outcome)
             }
             Err(error) => {
@@ -130,10 +138,13 @@ async fn commit_authorization_in_transaction(
                 context,
                 gateway_admin::model::audit::MutationAuditOperation::ProviderAccountReauthorize,
             )?;
-            let result =
-                repository::rotate_provider_account_admin_in_transaction(transaction, prepared)
-                    .await
-                    .map_err(|error| admin_store_error(ENTITY, error))?;
+            let result = repository::rotate_provider_account_admin_in_transaction(
+                transaction,
+                prepared,
+                true,
+            )
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))?;
             admin_adapter::rotation_result(result, account_id.clone())?
         }
         _ => return Err(invalid_receipt()),

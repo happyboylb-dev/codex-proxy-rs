@@ -9,6 +9,10 @@ use gateway_store::postgres::{
 
 use super::TestDatabase;
 
+fn enabled_protection() -> gateway_core::account::AccountErrorProtection {
+    serde_json::from_value(serde_json::json!({"enabled":true,"rules":[{"id":"custom","name":"自定义错误","conditions":[{"field":"code","operator":"equals","values":["custom_rejection"],"ignoreCase":false}]}],"threshold":12,"windowSeconds":600,"durationSeconds":7200,"probeEnabled":true,"probeModel":null})).unwrap()
+}
+
 pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettingsUpdate {
     RuntimeSettingsUpdate {
         request_profile_updates: BTreeMap::new(),
@@ -26,29 +30,28 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             max_concurrent_per_account: 3,
             max_waiting_per_key: 0,
             max_waiting_per_account: 0,
-            concurrency_wait_timeout_seconds: 30,
+            key_queue_timeout_seconds: 30,
+            account_queue_timeout_seconds: 30,
+            switch_account_on_queue_failure: false,
+            max_retry_after_seconds: 240,
             openai_guardian_reserved_concurrency: 0,
             openai_account_affinity: gateway_core::account::AccountAffinity::Relaxed,
             max_account_rotations: 3,
             openai_session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
+            quota_reset_window_weights: gateway_core::account::ResetWindowWeights::default(),
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
             usage_retention_days: 31,
             ops_event_retention_days: 30,
             audit_retention_days: 90,
-            account_auto_freeze_enabled: true,
-            account_auto_freeze_threshold: 12,
-            account_auto_freeze_window_seconds: 600,
-            account_auto_freeze_duration_seconds: 7_200,
-            account_auto_freeze_probe_enabled: true,
-            account_auto_freeze_probe_model: None,
-            account_auto_freeze_adaptive_concurrency: true,
+            account_error_protection: enabled_protection(),
             account_warmup_enabled: false,
-            account_warmup_schedule_time: "08:00".to_owned(),
+            account_warmup_cron: "0 8 * * *".to_owned(),
             account_warmup_model: None,
             reset_credit_lead_minutes: 10,
+            reset_credit_on_low_weekly_quota: false,
             reset_credit_max_weekly_remaining_percent: None,
         },
     }
@@ -111,7 +114,7 @@ async fn privacy_policy_defaults_off_and_round_trips_in_snapshot() {
 }
 
 #[tokio::test]
-async fn smart_settings_round_trip_publish_and_restore_database_defaults() {
+async fn scheduling_settings_round_trip_publish_and_restore_database_defaults() {
     use gateway_core::account::SmartSchedulingConfig;
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("smart_config").await else {
@@ -124,20 +127,29 @@ async fn smart_settings_round_trip_publish_and_restore_database_defaults() {
         SmartSchedulingConfig::default()
     );
     let mut update = settings_with_margin(3600);
-    update.values.smart_scheduling =
-        SmartSchedulingConfig::new([0.0, 2.0, 1.0, 0.5, 1.2, 2.3]).unwrap();
-    let expected = update.values.smart_scheduling;
+    let windows = gateway_core::account::ResetWindowWeights::new([0.0, 1.5, 0.0]).unwrap();
+    update.values.quota_reset_window_weights = windows;
+    let expected = serde_json::json!({
+        "loadWeight": 0.0, "quotaWeight": 2.0, "healthWeight": 1.0, "latencyWeight": 0.5, "resetWeight": 1.2, "queueWeight": 2.3,
+        "resetWindowWeights": {"fiveHour":2.0,"weekly":8.0,"monthly":0.0}
+    });
+    update.values.smart_scheduling = serde_json::from_value(expected.clone()).unwrap();
     repository.update_runtime_settings(update).await.unwrap();
     let reloaded = repository.load_runtime_settings().await.unwrap();
-    assert_eq!(reloaded.values.smart_scheduling, expected);
+    assert_eq!(
+        serde_json::to_value(reloaded.values.smart_scheduling).unwrap(),
+        expected
+    );
+    assert_eq!(reloaded.values.quota_reset_window_weights, windows);
     let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
         .load_runtime_snapshot()
         .await
         .unwrap();
     let snapshot_values = serde_json::to_value(&snapshot.settings).unwrap();
+    assert_eq!(snapshot_values["smart_scheduling"], expected);
     assert_eq!(
-        snapshot_values["smart_scheduling"],
-        serde_json::to_value(expected).unwrap()
+        snapshot_values["quota_reset_window_weights"],
+        serde_json::to_value(windows).unwrap()
     );
     assert!(snapshot.config_revision > before.config_revision);
     sqlx::query("update runtime_settings set smart_scheduling_json = default where id = 1")
@@ -179,7 +191,7 @@ async fn warmup_settings_round_trip_with_database_constraint() {
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
     let mut update = settings_with_margin(3_600);
     update.values.account_warmup_enabled = true;
-    update.values.account_warmup_schedule_time = "08:00,13:00".to_owned();
+    update.values.account_warmup_cron = "0 8,13 * * MON-FRI;59 10 * * *".to_owned();
     update.values.account_warmup_model = Some("test-model".to_owned());
     repository
         .update_runtime_settings(update)
@@ -191,7 +203,10 @@ async fn warmup_settings_round_trip_with_database_constraint() {
         .await
         .expect("load warmup settings");
     assert!(settings.values.account_warmup_enabled);
-    assert_eq!(settings.values.account_warmup_schedule_time, "08:00,13:00");
+    assert_eq!(
+        settings.values.account_warmup_cron,
+        "0 8,13 * * MON-FRI;59 10 * * *"
+    );
     assert_eq!(
         settings.values.account_warmup_model.as_deref(),
         Some("test-model")
@@ -291,13 +306,16 @@ fn runtime_settings_reject_invalid_model_mapping() {
 }
 
 #[test]
-fn runtime_settings_reject_out_of_range_auto_freeze() {
+fn runtime_settings_reject_out_of_range_error_protection() {
     for update in [
         {
             let runtime_settings_base = settings_with_margin(3_600);
             RuntimeSettingsUpdate {
                 values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_auto_freeze_threshold: 1,
+                    account_error_protection: gateway_core::account::AccountErrorProtection {
+                        threshold: 1,
+                        ..enabled_protection()
+                    },
                     ..runtime_settings_base.values
                 },
                 ..runtime_settings_base
@@ -307,7 +325,10 @@ fn runtime_settings_reject_out_of_range_auto_freeze() {
             let runtime_settings_base = settings_with_margin(3_600);
             RuntimeSettingsUpdate {
                 values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_auto_freeze_window_seconds: 59,
+                    account_error_protection: gateway_core::account::AccountErrorProtection {
+                        window_seconds: 59,
+                        ..enabled_protection()
+                    },
                     ..runtime_settings_base.values
                 },
                 ..runtime_settings_base
@@ -317,7 +338,10 @@ fn runtime_settings_reject_out_of_range_auto_freeze() {
             let runtime_settings_base = settings_with_margin(3_600);
             RuntimeSettingsUpdate {
                 values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_auto_freeze_duration_seconds: 299,
+                    account_error_protection: gateway_core::account::AccountErrorProtection {
+                        duration_seconds: 299,
+                        ..enabled_protection()
+                    },
                     ..runtime_settings_base.values
                 },
                 ..runtime_settings_base
@@ -327,7 +351,10 @@ fn runtime_settings_reject_out_of_range_auto_freeze() {
             let runtime_settings_base = settings_with_margin(3_600);
             RuntimeSettingsUpdate {
                 values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_auto_freeze_probe_model: Some(" pad ".to_owned()),
+                    account_error_protection: gateway_core::account::AccountErrorProtection {
+                        probe_model: Some(" pad ".to_owned()),
+                        ..enabled_protection()
+                    },
                     ..runtime_settings_base.values
                 },
                 ..runtime_settings_base
@@ -495,6 +522,56 @@ fn timestamp_micros(value: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 #[tokio::test]
+async fn retry_after_limit_defaults_and_updates_reach_the_runtime_snapshot() {
+    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
+    let Some(database) = TestDatabase::create("retry_after_limit").await else {
+        return;
+    };
+    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
+    assert_eq!(
+        repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .values
+            .max_retry_after_seconds,
+        240
+    );
+    for limit in [60, 0, u32::MAX] {
+        let mut update = settings_with_margin(300);
+        update.values.max_retry_after_seconds = limit;
+        repository.update_runtime_settings(update).await.unwrap();
+        assert_eq!(
+            repository
+                .load_runtime_settings()
+                .await
+                .unwrap()
+                .values
+                .max_retry_after_seconds,
+            limit
+        );
+        let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
+            .load_runtime_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(snapshot.settings).unwrap()["max_retry_after_seconds"],
+            limit
+        );
+    }
+    for invalid in [-1_i64, i64::from(u32::MAX) + 1] {
+        assert!(
+            sqlx::query("update runtime_settings set max_retry_after_seconds = $1 where id = 1")
+                .bind(invalid)
+                .execute(&database.pool)
+                .await
+                .is_err()
+        );
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn concurrency_queue_settings_round_trip_into_the_runtime_snapshot() {
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("queue_settings").await else {
@@ -504,19 +581,24 @@ async fn concurrency_queue_settings_round_trip_into_the_runtime_snapshot() {
     let before = repository.load_runtime_settings().await.unwrap();
     assert_eq!(
         (
+            before.values.max_concurrent_per_account,
             before.values.max_waiting_per_key,
             before.values.max_waiting_per_account,
-            before.values.concurrency_wait_timeout_seconds,
+            before.values.key_queue_timeout_seconds,
+            before.values.account_queue_timeout_seconds,
+            before.values.switch_account_on_queue_failure,
             before.values.openai_guardian_reserved_concurrency,
         ),
-        (0, 0, 30, 0)
+        (3, 10, 10, 30, 30, false, 5)
     );
     let mut update = settings_with_margin(1234);
     update.values.max_concurrent_per_account = 7;
     update.values.refresh_concurrency = 12;
     update.values.max_waiting_per_key = 5;
     update.values.max_waiting_per_account = 7;
-    update.values.concurrency_wait_timeout_seconds = 12;
+    update.values.key_queue_timeout_seconds = 12;
+    update.values.account_queue_timeout_seconds = 5;
+    update.values.switch_account_on_queue_failure = true;
     update.values.openai_guardian_reserved_concurrency = 1;
     repository.update_runtime_settings(update).await.unwrap();
     let settings = repository.load_runtime_settings().await.unwrap();
@@ -527,10 +609,12 @@ async fn concurrency_queue_settings_round_trip_into_the_runtime_snapshot() {
             settings.values.refresh_margin_seconds,
             settings.values.max_waiting_per_key,
             settings.values.max_waiting_per_account,
-            settings.values.concurrency_wait_timeout_seconds,
+            settings.values.key_queue_timeout_seconds,
+            settings.values.account_queue_timeout_seconds,
+            settings.values.switch_account_on_queue_failure,
             settings.values.openai_guardian_reserved_concurrency,
         ),
-        (7, 12, 1234, 5, 7, 12, 1)
+        (7, 12, 1234, 5, 7, 12, 5, true, 1)
     );
     let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
         .load_runtime_snapshot()
@@ -544,14 +628,20 @@ async fn concurrency_queue_settings_round_trip_into_the_runtime_snapshot() {
                 .unwrap(),
             snapshot_values["max_waiting_per_key"].as_u64().unwrap(),
             snapshot_values["max_waiting_per_account"].as_u64().unwrap(),
-            snapshot_values["concurrency_wait_timeout_seconds"]
+            snapshot_values["key_queue_timeout_seconds"]
+                .as_u64()
+                .unwrap(),
+            snapshot_values["switch_account_on_queue_failure"]
+                .as_bool()
+                .unwrap(),
+            snapshot_values["account_queue_timeout_seconds"]
                 .as_u64()
                 .unwrap(),
             snapshot_values["openai_guardian_reserved_concurrency"]
                 .as_u64()
                 .unwrap(),
         ),
-        (7, 5, 7, 12, 1)
+        (7, 5, 7, 12, true, 5, 1)
     );
     assert!(snapshot.config_revision > before.config_revision);
     database.close().await;
@@ -571,11 +661,10 @@ async fn request_location_defaults_and_updates_reach_the_runtime_snapshot() {
     let mut update = settings_with_margin(3600);
     update.values.request_location = serde_json::from_value(serde_json::json!({"country":"JP", "region":" Tokyo ", "city":" Tokyo ", "timezone":"Asia/Tokyo"})).unwrap();
     update.values.request_location_enabled = true;
-    update.values.account_auto_freeze_threshold = 17;
-    update.values.account_auto_freeze_window_seconds = 900;
-    update.values.account_auto_freeze_duration_seconds = 3_600;
-    update.values.account_auto_freeze_probe_model = Some("gpt-5.5".to_owned());
-    update.values.account_auto_freeze_adaptive_concurrency = false;
+    update.values.account_error_protection.threshold = 17;
+    update.values.account_error_protection.window_seconds = 900;
+    update.values.account_error_protection.duration_seconds = 3_600;
+    update.values.account_error_protection.probe_model = Some("gpt-5.5".to_owned());
     let expected = update.values.request_location.clone().normalized().unwrap();
     let mut disabled = update.clone();
     disabled.values.request_location = expected.clone();
@@ -619,16 +708,18 @@ async fn request_location_defaults_and_updates_reach_the_runtime_snapshot() {
     );
     // 位置开关与自动冻结共用设置写入，切换位置不能覆盖冻结参数
     for saved in [&settings, &disabled_settings] {
-        assert!(saved.values.account_auto_freeze_enabled);
-        assert_eq!(saved.values.account_auto_freeze_threshold, 17);
-        assert_eq!(saved.values.account_auto_freeze_window_seconds, 900);
-        assert_eq!(saved.values.account_auto_freeze_duration_seconds, 3_600);
-        assert!(saved.values.account_auto_freeze_probe_enabled);
+        assert!(saved.values.account_error_protection.enabled);
+        assert_eq!(saved.values.account_error_protection.threshold, 17);
+        assert_eq!(saved.values.account_error_protection.window_seconds, 900);
         assert_eq!(
-            saved.values.account_auto_freeze_probe_model.as_deref(),
+            saved.values.account_error_protection.duration_seconds,
+            3_600
+        );
+        assert!(saved.values.account_error_protection.probe_enabled);
+        assert_eq!(
+            saved.values.account_error_protection.probe_model.as_deref(),
             Some("gpt-5.5")
         );
-        assert!(!saved.values.account_auto_freeze_adaptive_concurrency);
     }
     assert!(disabled_snapshot.config_revision > snapshot.config_revision);
     for invalid in [
@@ -657,7 +748,7 @@ async fn request_location_defaults_and_updates_reach_the_runtime_snapshot() {
 }
 
 #[tokio::test]
-async fn auto_freeze_defaults_off_and_explicit_opt_in_round_trips() {
+async fn error_protection_defaults_off_and_explicit_opt_in_round_trips() {
     let Some(database) = TestDatabase::create("freeze_opt_in").await else {
         return;
     };
@@ -668,7 +759,8 @@ async fn auto_freeze_defaults_off_and_explicit_opt_in_round_trips() {
             .await
             .expect("default settings")
             .values
-            .account_auto_freeze_enabled
+            .account_error_protection
+            .enabled
     );
     repository
         .update_runtime_settings(settings_with_margin(3_600))
@@ -680,7 +772,8 @@ async fn auto_freeze_defaults_off_and_explicit_opt_in_round_trips() {
             .await
             .expect("settings")
             .values
-            .account_auto_freeze_enabled
+            .account_error_protection
+            .enabled
     );
     database.close().await;
 }
@@ -930,6 +1023,13 @@ async fn request_profile_projection_is_revision_consistent_and_includes_key_over
     };
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
     let provider = ProviderKind::new("xai").unwrap();
+    assert!(
+        repository
+            .load_request_profile(&provider)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let document = |marker: &str| {
         OpaqueProviderData::new(
             serde_json::json!({"marker":marker})
@@ -971,6 +1071,10 @@ async fn request_profile_projection_is_revision_consistent_and_includes_key_over
     assert_eq!(profiles.len(), 2);
     assert!(profiles.contains(&document("global")));
     assert!(profiles.contains(&document("key")));
+    assert_eq!(
+        repository.load_request_profile(&provider).await.unwrap(),
+        Some(document("global"))
+    );
 
     repository
         .update_runtime_settings(settings_with_margin(7200))
@@ -1169,23 +1273,60 @@ async fn reset_credit_weekly_threshold_defaults_unset_and_round_trips() {
         settings.values.reset_credit_max_weekly_remaining_percent,
         None
     );
+    assert!(!settings.values.reset_credit_on_low_weekly_quota);
     for threshold in [Some(70), Some(0), Some(100), None] {
         let mut update = settings_with_margin(600);
+        update.values.reset_credit_on_low_weekly_quota = true;
         update.values.reset_credit_max_weekly_remaining_percent = threshold;
         repository.update_runtime_settings(update).await.unwrap();
-        assert_eq!(
-            repository
-                .load_runtime_settings()
-                .await
-                .unwrap()
-                .values
-                .reset_credit_max_weekly_remaining_percent,
-            threshold
-        );
+        let values = repository.load_runtime_settings().await.unwrap().values;
+        assert!(values.reset_credit_on_low_weekly_quota);
+        assert_eq!(values.reset_credit_max_weekly_remaining_percent, threshold);
     }
     for threshold in [-1, 101] {
         assert!(sqlx::query("update runtime_settings set reset_credit_max_weekly_remaining_percent = $1 where id = 1")
             .bind(threshold).execute(&database.pool).await.is_err());
     }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn protection_revision_tracks_only_policy_changes_and_survives_return_to_previous_rules() {
+    let Some(database) = TestDatabase::create("protection_revision").await else {
+        return;
+    };
+    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
+    let initial = repository.load_runtime_settings().await.unwrap();
+    assert!(!initial.values.account_error_protection.enabled);
+    assert!(initial.values.account_error_protection.rules.is_empty());
+    let a = settings_with_margin(300);
+    repository.update_runtime_settings(a.clone()).await.unwrap();
+    let first = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        first.account_error_protection_revision,
+        first.config_revision
+    );
+    let mut unrelated = a.clone();
+    unrelated.values.max_concurrent_per_account = 17;
+    repository.update_runtime_settings(unrelated).await.unwrap();
+    let same = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        same.account_error_protection_revision,
+        first.account_error_protection_revision
+    );
+    assert!(same.config_revision > first.config_revision);
+    let mut b = a.clone();
+    b.values.account_error_protection.rules[0].conditions[0].values =
+        vec![Some("different_code".into())];
+    repository.update_runtime_settings(b).await.unwrap();
+    repository.update_runtime_settings(a).await.unwrap();
+    let final_settings = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        final_settings.values.account_error_protection,
+        first.values.account_error_protection
+    );
+    assert!(
+        final_settings.account_error_protection_revision > same.account_error_protection_revision
+    );
     database.close().await;
 }

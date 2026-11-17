@@ -1,6 +1,72 @@
 //! 验证会话主账号偏好、严格绑定、最终请求身份与轮次关联
 
 use super::*;
+use gateway_core::engine::policy::AccountScheduleRole;
+
+#[tokio::test]
+async fn session_affinity_storage_tolerates_delays_but_rejects_expired_requests_before_sending() {
+    for (delay_ms, should_succeed) in [(250, true), (750, false)] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_subagent_a").await;
+        let affinity = Arc::new(MemorySessionAffinity::with_operation_delay(
+            Duration::from_millis(delay_ms),
+        ));
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(
+                    format!("event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_scope_capture\",\"status\":\"in_progress\"}}}}\n\n{CAPTURE_COMPLETED_SSE}"),
+                    "text/event-stream",
+                ),
+            )
+            .expect(if should_succeed { 1 } else { 0 })
+            .mount(&server)
+            .await;
+        let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+
+        // 只推进存储等待的虚拟时间，网络交付恢复真实时钟，避免依赖宿主调度速度
+        tokio::time::pause();
+        let result = provider
+            .execute(
+                planned_request("openai", turn_request("delayed-session", "delayed-turn")),
+                context("req_affinity_delay", CancellationToken::new()),
+            )
+            .await;
+        tokio::time::resume();
+
+        if should_succeed {
+            let mut stream = result.expect("delayed binding and turn association must succeed");
+            assert_eq!(
+                stream.metadata().provider_account_id().as_str(),
+                "acct_subagent_a"
+            );
+            assert_eq!(affinity.binding_count(), 1);
+            assert_eq!(affinity.alias_ttls().len(), 1);
+            let mut completed = false;
+            while let Some(event) = stream.next().await {
+                completed |= event
+                    .unwrap()
+                    .canonical_facts()
+                    .iter()
+                    .any(|event| matches!(event, GatewayEvent::Completed(_)));
+            }
+            assert!(completed, "admitted request must complete through upstream");
+        } else {
+            let error = result
+                .err()
+                .expect("expired storage wait must reject the request");
+            assert_eq!(
+                error.kind(),
+                ProviderErrorKind::ProviderInfrastructureUnavailable
+            );
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert!(error.retry_is_prohibited());
+            assert_eq!(affinity.binding_count(), 0);
+        }
+        server.verify().await;
+    }
+}
 
 #[tokio::test]
 async fn cyber_policy_session_exclusion_has_actionable_non_retryable_error() {
@@ -63,7 +129,10 @@ async fn cyber_policy_session_exclusion_has_actionable_non_retryable_error() {
         .client_visible_upstream_error()
         .expect("actionable client message");
     assert_eq!(visible.code(), Some("cyber_policy"));
-    assert!(visible.message().contains("Do not repeatedly retry"));
+    assert_eq!(
+        visible.message(),
+        "No account is available for this session after an upstream cyber policy rejection."
+    );
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     // 可见但不属于固定账号范围的候选不能掩盖会话限制
     create_account(&store, "acct_subagent_b").await;
@@ -421,7 +490,23 @@ async fn final_middleware_child_identity_can_claim_a_missing_binding() {
         stream.metadata().provider_account_id().as_str(),
         "acct_subagent_a"
     );
-    assert_eq!(affinity.binding_count(), 1);
+    drop(stream);
+    // 初始正文的缓存偏好与中间件最终声明的会话分别准入；后续显式会话直接复用后者。
+    let claimed = affinity.lookup_keys();
+    assert_eq!(claimed.iter().collect::<BTreeSet<_>>().len(), 2);
+    let follow = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri())
+        .execute(
+            planned_request("openai", turn_request("new-session", "next")),
+            context("req_final_child_follow", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        follow.metadata().provider_account_id().as_str(),
+        "acct_subagent_a"
+    );
+    assert_eq!(affinity.lookup_keys().last(), claimed.last());
+    assert_eq!(affinity.binding_count(), 2);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
@@ -768,6 +853,10 @@ async fn child_queue_timeout_does_not_rebind_or_allow_provider_fallback() {
         .err()
         .expect("queue timeout");
     assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
+    assert_eq!(
+        gateway_core::error::GatewayError::from_provider(&error).client_message(),
+        "Request queue wait timed out."
+    );
     assert!(error.retry_is_prohibited());
     assert_eq!(affinity.binding_count(), 1);
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -775,6 +864,7 @@ async fn child_queue_timeout_does_not_rebind_or_allow_provider_fallback() {
 
 #[derive(Debug)]
 struct SessionScheduler {
+    expected_owner: (bool, AccountScheduleRole),
     decision: gateway_core::engine::policy::AccountScheduleDecision,
 }
 impl gateway_core::engine::policy::RequestPolicyPlan for SessionScheduler {
@@ -800,12 +890,17 @@ impl gateway_core::engine::policy::RequestPolicyPlan for SessionScheduler {
             gateway_core::engine::policy::RequestPolicyFault,
         >,
     > {
-        assert!(
-            input
+        for (id, (bound, role)) in [
+            ("acct_subagent_a", self.expected_owner),
+            ("acct_subagent_b", (false, AccountScheduleRole::Ordinary)),
+        ] {
+            let candidate = input
                 .candidates()
                 .iter()
-                .any(|candidate| candidate.account_id().as_str() == "acct_subagent_b")
-        );
+                .find(|candidate| candidate.account_id().as_str() == id)
+                .unwrap();
+            assert_eq!((candidate.session_bound(), candidate.role()), (bound, role));
+        }
         let decision = self.decision.clone();
         Box::pin(async move { Ok(decision) })
     }
@@ -818,15 +913,20 @@ impl gateway_core::routing::extensions::ExtensionSetLease for SessionExtensionLe
 }
 
 #[tokio::test]
-async fn child_binding_respects_filtered_delegation_and_explicit_plugin_choices() {
+async fn scheduler_distinguishes_session_bindings_from_cache_preferences_and_keeps_native_selection()
+ {
+    use AccountScheduleRole::{FollowOnly, Ordinary, Preferred};
     use gateway_core::account::AccountAffinity;
     use gateway_core::engine::policy::RequestPolicyContext;
     use gateway_core::routing::extensions::{ExtensionSetId, ExtensionSetReference};
-    for (choice, mode) in [
-        ("delegate", AccountAffinity::Strict),
-        ("pick", AccountAffinity::Strict),
-        ("filter", AccountAffinity::Strict),
-        ("filter", AccountAffinity::Preferred),
+    for (choice, mode, expected_owner) in [
+        ("delegate", AccountAffinity::Strict, (true, FollowOnly)),
+        ("pick", AccountAffinity::Strict, (true, FollowOnly)),
+        ("filter", AccountAffinity::Strict, (true, FollowOnly)),
+        ("filter", AccountAffinity::Preferred, (true, Preferred)),
+        ("filter", AccountAffinity::Relaxed, (true, Ordinary)),
+        ("cache", AccountAffinity::Preferred, (false, Preferred)),
+        ("new", AccountAffinity::Preferred, (false, Ordinary)),
     ] {
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, "acct_subagent_a").await;
@@ -839,11 +939,27 @@ async fn child_binding_respects_filtered_delegation_and_explicit_plugin_choices(
             server.uri(),
             leases.clone(),
         );
+        let cache_request = || {
+            let payload = ProtocolPayload::json_object(
+                "openai",
+                json!({"prompt_cache_key": "shared", "input": "hello"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+            Operation::Generate(GenerateRequest::from_protocol_payload(payload))
+        };
+        let seed = if choice == "cache" {
+            cache_request()
+        } else {
+            turn_request("root", "root-turn")
+        };
         drop(
             provider
                 .clone()
                 .execute(
-                    planned_request("openai", turn_request("root", "root-turn")),
+                    planned_request("openai", seed),
                     context("req_plugin_root", CancellationToken::new()),
                 )
                 .await
@@ -859,11 +975,12 @@ async fn child_binding_respects_filtered_delegation_and_explicit_plugin_choices(
         let key = ClientApiKeyId::new("key_openai_contract").unwrap();
         let policy = RequestPolicyContext::new(
             Arc::new(SessionScheduler {
+                expected_owner,
                 decision: match choice {
                     "pick" => gateway_core::engine::policy::AccountScheduleDecision::Pick(
                         ProviderAccountId::new("acct_subagent_b").unwrap(),
                     ),
-                    "filter" => {
+                    "filter" | "cache" | "new" => {
                         gateway_core::engine::policy::AccountScheduleDecision::DelegateFiltered(
                             BTreeSet::from([ProviderAccountId::new("acct_subagent_a").unwrap()]),
                         )
@@ -892,7 +1009,15 @@ async fn child_binding_respects_filtered_delegation_and_explicit_plugin_choices(
         let mut pending = Box::pin(provider.clone().execute(
             planned_request(
                 "openai",
-                Operation::Generate(generate_with_session_context("root", Some("child"), None)),
+                match choice {
+                    "cache" => cache_request(),
+                    "new" => turn_request("separate-session", "separate-turn"),
+                    _ => Operation::Generate(generate_with_session_context(
+                        "root",
+                        Some("child"),
+                        None,
+                    )),
+                },
             ),
             attempt,
         ));
@@ -907,7 +1032,7 @@ async fn child_binding_respects_filtered_delegation_and_explicit_plugin_choices(
                 error.send_state(),
                 gateway_core::upstream::UpstreamSendState::NotSent
             );
-        } else if choice == "pick" || choice == "filter" {
+        } else if choice != "delegate" {
             let stream = timeout(Duration::from_secs(2), pending)
                 .await
                 .unwrap()
@@ -1159,7 +1284,7 @@ fn preferred_context_with_ttl(
     scope: Arc<FrozenAccountScope>,
     ttl: Duration,
 ) -> AttemptContext {
-    preferred_context_with_policy(
+    context_with_affinity_policy(
         request_id,
         scope,
         account_policy()
@@ -1168,7 +1293,7 @@ fn preferred_context_with_ttl(
     )
 }
 
-fn preferred_context_with_policy(
+pub(super) fn context_with_affinity_policy(
     request_id: &str,
     scope: Arc<FrozenAccountScope>,
     policy: gateway_core::account::AccountSelectionPolicy,
@@ -1247,7 +1372,7 @@ async fn relaxed_and_preferred_session_requests_apply_distinct_scheduling_polici
             };
             provider.clone().execute(
                 request,
-                preferred_context_with_policy(
+                context_with_affinity_policy(
                     "req_preferred_session",
                     contract_account_scope(),
                     policy,
@@ -1322,26 +1447,31 @@ async fn relaxed_and_preferred_session_requests_apply_distinct_scheduling_polici
 }
 
 #[tokio::test]
-async fn preferred_child_can_claim_without_a_root_and_model_access_can_split_accounts() {
+async fn child_model_mismatch_waits_for_the_parent_or_splits_by_affinity_mode() {
     use gateway_core::account::{AccountModelAccess, AccountModelAccessMode};
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
     let affinity = Arc::new(MemorySessionAffinity::default());
     let provider = provider_with_affinity(&store, affinity.clone());
-    let select = |thread, model: &'static str, scope| {
+    let preferred = |scope| preferred_context("req_preferred_model", scope);
+    let select = |thread, model: &'static str, attempt| {
         provider.clone().execute(
             planned_request_for_model(
                 "openai",
                 Operation::Generate(generate_with_session_context("root", Some(thread), None)),
                 model,
             ),
-            preferred_context("req_preferred_model", scope),
+            attempt,
         )
     };
     drop(
-        select("early-child", "gpt-5.4", contract_account_scope())
-            .await
-            .unwrap(),
+        select(
+            "early-child",
+            "gpt-5.4",
+            preferred(contract_account_scope()),
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(
         affinity.binding_count(),
@@ -1349,7 +1479,7 @@ async fn preferred_child_can_claim_without_a_root_and_model_access_can_split_acc
         "the first session request claims the shared primary"
     );
     drop(
-        select("root", "gpt-5.4", contract_account_scope())
+        select("root", "gpt-5.4", preferred(contract_account_scope()))
             .await
             .unwrap(),
     );
@@ -1379,7 +1509,44 @@ async fn preferred_child_can_claim_without_a_root_and_model_access_can_split_acc
         Arc::new(directory),
         ClientRoutingScope::all_accounts(),
     ));
-    let child = select("model-child", "gpt-5.5", scope.clone())
+    for (scope, reason) in [
+        (
+            scope.clone(),
+            "The parent session's account does not allow the requested model.",
+        ),
+        (
+            Arc::new(scope.excluding_account(ProviderAccountId::new("acct_subagent_a").unwrap())),
+            "The parent session's account cannot serve this request.",
+        ),
+    ] {
+        let strict = context_with_affinity_policy(
+            "req_strict_model",
+            scope,
+            account_policy().with_queue(gateway_core::concurrency::ConcurrencyQueuePolicy {
+                max_waiting: 1,
+                timeout: Duration::from_millis(120),
+            }),
+        );
+        let error = select("model-child", "gpt-5.5", strict)
+            .await
+            .err()
+            .expect("strict child waits for the parent to switch accounts");
+        assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
+        assert!(error.retry_is_prohibited());
+        let gateway = gateway_core::error::GatewayError::from_provider(&error);
+        assert_eq!(
+            gateway.client_message(),
+            format!("{reason} Timed out waiting for the session to switch accounts.")
+        );
+        assert!(
+            error
+                .error_details()
+                .unwrap()
+                .contains(gateway.client_message())
+        );
+    }
+
+    let child = select("model-child", "gpt-5.5", preferred(scope.clone()))
         .await
         .unwrap();
     assert_eq!(
@@ -1388,7 +1555,7 @@ async fn preferred_child_can_claim_without_a_root_and_model_access_can_split_acc
     );
     drop(child);
     assert_eq!(
-        select("root", "gpt-5.4", scope)
+        select("root", "gpt-5.4", preferred(scope))
             .await
             .unwrap()
             .metadata()
@@ -1543,8 +1710,14 @@ async fn preferred_final_thread_rewrite_within_the_session_preserves_the_primary
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
     let affinity = Arc::new(MemorySessionAffinity::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
     let server = MockServer::start().await;
-    let provider = provider_with_affinity_and_base_url(&store, affinity, server.uri());
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        affinity,
+        server.uri(),
+        leases.clone(),
+    );
     let request = |thread| {
         planned_request(
             "openai",
@@ -1563,7 +1736,19 @@ async fn preferred_final_thread_rewrite_within_the_session_preserves_the_primary
     );
     create_account(&store, "acct_subagent_b").await;
     let a = store.account("acct_subagent_a").unwrap();
-    store.set_enabled(a.id(), false).await.unwrap();
+    leases.signals.lock().unwrap().insert(
+        a.id().clone(),
+        gateway_core::account::AccountRuntimeSignals {
+            in_flight: 100,
+            last_started_at: None,
+            quota_reset_at: None,
+            quota_reset_windows: None,
+            quota_remaining_rank: None,
+            cooldown: None,
+            failure_rate_basis_points: None,
+            first_output_latency_ms: None,
+        },
+    );
     drop(
         provider
             .clone()
@@ -1574,7 +1759,7 @@ async fn preferred_final_thread_rewrite_within_the_session_preserves_the_primary
             .await
             .unwrap(),
     );
-    store.set_enabled(a.id(), true).await.unwrap();
+    leases.signals.lock().unwrap().clear();
     let plan = FrozenMiddlewarePlan::new(
         Arc::new(ChangeTurnMetadata(
             br#"{"session_id":"root","thread_id":"child"}"#,
@@ -1614,6 +1799,15 @@ async fn preferred_final_thread_rewrite_within_the_session_preserves_the_primary
 
 #[tokio::test]
 async fn preferred_spillover_uses_selected_credentials_on_the_wire() {
+    assert_spillover_on_wire(false).await;
+}
+
+#[tokio::test]
+async fn content_preference_spills_over_in_preferred_mode_and_preserves_turn_state() {
+    assert_spillover_on_wire(true).await;
+}
+
+async fn assert_spillover_on_wire(anonymous: bool) {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
     let affinity = Arc::new(MemorySessionAffinity::default());
@@ -1646,12 +1840,38 @@ async fn preferred_spillover_uses_selected_credentials_on_the_wire() {
         } else {
             leases.busy_accounts.lock().unwrap().clear();
         }
-        let mut stream = provider
-            .clone()
-            .execute(
-                planned_request("openai", turn_request("root", turn)),
+        let (operation, attempt) = if anonymous {
+            let mut input = vec![
+                json!({"role":"developer", "content":"review"}),
+                json!({"role":"user","content":"check this patch"}),
+            ];
+            if turn != "first" {
+                input.push(json!({"role":"assistant","content":"ready"}));
+                input.push(json!({"role":"user","content":turn}));
+            }
+            let payload = ProtocolPayload::json_object(
+                "openai",
+                Map::from_iter([("input".into(), json!(input))]),
+            )
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("use_websocket".to_owned(), json!(false)),
+                ("turn_id".to_owned(), json!(turn)),
+                ("turn_state".to_owned(), json!("unowned-turn-state")),
+            ]));
+            (
+                Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                preferred_context("req_preference_wire", contract_account_scope()),
+            )
+        } else {
+            (
+                turn_request("root", turn),
                 preferred_context("req_preferred_wire", contract_account_scope()),
             )
+        };
+        let mut stream = provider
+            .clone()
+            .execute(planned_request("openai", operation), attempt)
             .await
             .unwrap();
         while let Some(event) = stream.next().await {
@@ -1672,81 +1892,128 @@ async fn preferred_spillover_uses_selected_credentials_on_the_wire() {
         ]
     );
     assert_eq!(affinity.binding_count(), 1);
+    if anonymous {
+        assert!(affinity.alias_ttls().is_empty());
+        for request in &sent {
+            assert!(
+                captured_request_body(request)
+                    .get("prompt_cache_key")
+                    .is_none()
+            );
+            assert!(!request.headers.contains_key("session-id"));
+            assert!(!request.headers.contains_key("session_id"));
+            assert_eq!(
+                captured_header_values(request, "x-codex-turn-state"),
+                vec![b"unowned-turn-state".to_vec()]
+            );
+        }
+    }
     server.verify().await;
 }
 
 #[tokio::test]
-async fn preferred_unavailable_primary_can_recover_without_losing_its_binding() {
+async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unavailability() {
     use gateway_core::account::{
-        AccountAffinity, AccountRuntimeSignals, AccountSelectionPolicy, RotationStrategy,
+        AccountAffinity, AccountRuntimeSignals, AccountSelectionPolicy, AccountStateChange,
+        RotationStrategy,
     };
     use gateway_core::concurrency::ConcurrencyQueuePolicy;
 
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_subagent_a").await;
-    let leases = Arc::new(TestLeaseCoordinator::default());
-    let server = MockServer::start().await;
-    let provider = provider_with_affinity_and_base_url_and_leases(
-        &store,
-        Arc::new(MemorySessionAffinity::default()),
-        server.uri(),
-        leases.clone(),
-    );
-    let policy = AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::new(2).unwrap())
-        .with_openai_account_affinity(AccountAffinity::Preferred)
-        .with_queue(ConcurrencyQueuePolicy {
-            max_waiting: 10,
-            timeout: Duration::from_secs(1),
-        });
-    let select = || {
-        provider.clone().execute(
-            planned_request("openai", turn_request("root", "availability-turn")),
-            preferred_context_with_policy(
-                "req_primary_availability",
-                contract_account_scope(),
-                policy,
-            ),
-        )
-    };
-    drop(select().await.unwrap());
-    create_account(&store, "acct_subagent_b").await;
-    let primary = ProviderAccountId::new("acct_subagent_a").unwrap();
-    for reason in ["concurrency", "disabled", "quota"] {
-        let mut signals = AccountRuntimeSignals {
-            in_flight: 0,
-            last_started_at: None,
-            quota_reset_at: None,
-            quota_remaining_rank: None,
-            cooldown: None,
-            failure_rate_basis_points: None,
-            first_output_latency_ms: None,
+    for (reason, migrated) in [
+        ("concurrency", false),
+        ("quota_soon", false),
+        ("quota_just_reset", false),
+        ("disabled", true),
+        ("deleted", true),
+        ("expired", true),
+        ("invalid", true),
+        ("banned", true),
+        ("quota_unknown", true),
+        ("quota_later", true),
+        ("quota_stale", true),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_subagent_a").await;
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let server = MockServer::start().await;
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::new(MemorySessionAffinity::default()),
+            server.uri(),
+            leases.clone(),
+        );
+        let policy =
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::new(2).unwrap())
+                .with_openai_account_affinity(AccountAffinity::Preferred)
+                .with_queue(ConcurrencyQueuePolicy {
+                    max_waiting: 10,
+                    timeout: Duration::from_secs(30),
+                });
+        let select = || {
+            provider.clone().execute(
+                planned_request("openai", turn_request("root", "availability-turn")),
+                context_with_affinity_policy(
+                    "req_primary_availability",
+                    contract_account_scope(),
+                    policy,
+                ),
+            )
         };
+        drop(select().await.unwrap());
+        create_account(&store, "acct_subagent_b").await;
+        let primary = ProviderAccountId::new("acct_subagent_a").unwrap();
+        let account = store.account(primary.as_str()).unwrap();
+        let now = SystemTime::now();
         match reason {
-            "concurrency" => signals.in_flight = 2,
-            "disabled" => {
-                store.set_enabled(&primary, false).await.unwrap();
+            "concurrency" => {
+                leases.signals.lock().unwrap().insert(
+                    primary.clone(),
+                    AccountRuntimeSignals {
+                        in_flight: 2,
+                        last_started_at: None,
+                        quota_reset_at: None,
+                        quota_reset_windows: None,
+                        quota_remaining_rank: None,
+                        cooldown: None,
+                        failure_rate_basis_points: None,
+                        first_output_latency_ms: None,
+                    },
+                );
             }
-            "quota" => {
+            "disabled" => store.set_enabled(&primary, false).await.unwrap(),
+            "deleted" => store.delete_account(&primary).await.unwrap(),
+            "expired" | "invalid" | "banned" => {
+                let state = CredentialState::parse(reason).unwrap();
                 store
-                    .apply_quota_access(QuotaAccessChange {
+                    .apply_state_change(AccountStateChange {
                         account_id: primary.clone(),
-                        expected_revision: store.account(primary.as_str()).unwrap().revision(),
-                        state: QuotaState::exhausted(
-                            QuotaEvidence::UsageLimitReached,
-                            SystemTime::now(),
-                            None,
-                        ),
+                        expected_revision: account.revision(),
+                        credential_state: state,
+                        observed_at: now,
+                        error_reason: state.error_reason(),
+                        message: None,
                     })
                     .await
                     .unwrap();
             }
-            _ => unreachable!(),
+            _ => {
+                let reset = match reason {
+                    "quota_soon" => Some(now + Duration::from_secs(10)),
+                    "quota_just_reset" => Some(now - Duration::from_secs(10)),
+                    "quota_later" => Some(now + Duration::from_secs(3600)),
+                    "quota_stale" => Some(now - Duration::from_secs(3600)),
+                    _ => None,
+                };
+                store
+                    .apply_quota_access(QuotaAccessChange {
+                        account_id: primary.clone(),
+                        expected_revision: account.revision(),
+                        state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, now, reset),
+                    })
+                    .await
+                    .unwrap();
+            }
         }
-        leases
-            .signals
-            .lock()
-            .unwrap()
-            .insert(primary.clone(), signals);
         let fallback = tokio::time::timeout(Duration::from_millis(500), select())
             .await
             .unwrap()
@@ -1758,7 +2025,21 @@ async fn preferred_unavailable_primary_can_recover_without_losing_its_binding() 
         );
         drop(fallback);
         leases.signals.lock().unwrap().clear();
+        if reason == "deleted" {
+            create_account(&store, primary.as_str()).await;
+        }
         store.set_enabled(&primary, true).await.unwrap();
+        store
+            .apply_state_change(AccountStateChange {
+                account_id: primary.clone(),
+                expected_revision: store.account(primary.as_str()).unwrap().revision(),
+                credential_state: CredentialState::Ready,
+                observed_at: SystemTime::now(),
+                error_reason: None,
+                message: None,
+            })
+            .await
+            .unwrap();
         store
             .apply_quota_access(QuotaAccessChange {
                 account_id: primary.clone(),
@@ -1774,10 +2055,104 @@ async fn preferred_unavailable_primary_can_recover_without_losing_its_binding() 
                 .metadata()
                 .provider_account_id()
                 .as_str(),
-            "acct_subagent_a",
-            "{reason}"
+            if migrated {
+                "acct_subagent_b"
+            } else {
+                "acct_subagent_a"
+            },
+            "{reason}",
         );
     }
+}
+
+#[tokio::test]
+async fn preferred_spillover_stays_stable_and_concurrent_migration_claims_one_primary() {
+    use gateway_core::account::AccountRuntimeSignals;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_subagent_a").await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let affinity = Arc::new(MemorySessionAffinity::with_operation_delay(
+        Duration::from_millis(5),
+    ));
+    let server = MockServer::start().await;
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        affinity.clone(),
+        server.uri(),
+        leases.clone(),
+    );
+    let select = || {
+        provider.clone().execute(
+            planned_request("openai", turn_request("root", "stable-spillover")),
+            preferred_context("req_stable_spillover", contract_account_scope()),
+        )
+    };
+    drop(select().await.unwrap());
+    create_account(&store, "acct_subagent_b").await;
+    create_account(&store, "acct_session_affinity").await;
+    let primary = ProviderAccountId::new("acct_subagent_a").unwrap();
+    leases.signals.lock().unwrap().insert(
+        primary.clone(),
+        AccountRuntimeSignals {
+            in_flight: 100,
+            last_started_at: None,
+            quota_reset_at: None,
+            quota_reset_windows: None,
+            quota_remaining_rank: None,
+            cooldown: None,
+            failure_rate_basis_points: None,
+            first_output_latency_ms: None,
+        },
+    );
+    let fallback = select()
+        .await
+        .unwrap()
+        .metadata()
+        .provider_account_id()
+        .clone();
+    assert_ne!(fallback, primary);
+    for _ in 0..4 {
+        assert_eq!(
+            select().await.unwrap().metadata().provider_account_id(),
+            &fallback
+        );
+    }
+    leases
+        .busy_accounts
+        .lock()
+        .unwrap()
+        .insert(fallback.clone());
+    let alternate = select()
+        .await
+        .unwrap()
+        .metadata()
+        .provider_account_id()
+        .clone();
+    assert_ne!(alternate, fallback);
+    assert_ne!(alternate, primary);
+    leases.busy_accounts.lock().unwrap().clear();
+    assert_eq!(
+        select().await.unwrap().metadata().provider_account_id(),
+        &fallback
+    );
+    leases.signals.lock().unwrap().clear();
+    assert_eq!(
+        select().await.unwrap().metadata().provider_account_id(),
+        &primary
+    );
+
+    store.set_enabled(&primary, false).await.unwrap();
+    let (first, second) = tokio::join!(select(), select());
+    let migrated = first.unwrap().metadata().provider_account_id().clone();
+    assert_ne!(migrated, primary);
+    assert_eq!(second.unwrap().metadata().provider_account_id(), &migrated);
+    store.set_enabled(&primary, true).await.unwrap();
+    assert_eq!(
+        select().await.unwrap().metadata().provider_account_id(),
+        &migrated
+    );
+    assert_eq!(affinity.binding_count(), 1);
 }
 
 #[tokio::test]

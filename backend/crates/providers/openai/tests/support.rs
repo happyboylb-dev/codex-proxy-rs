@@ -19,12 +19,12 @@ use gateway_core::account::{
 use gateway_core::error::{StoreError, StoreErrorKind};
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
-    ProviderCatalogCacheKey, ProviderCatalogCachePort, ProviderCooldown, ProviderCooldownPort,
-    ProviderCooldownScope, ProviderFreezePolicy, ProviderLeaseAcquisition, ProviderLeasePort,
+    ProviderAccountAdmission, ProviderCatalogCacheKey, ProviderCatalogCachePort, ProviderCooldown,
+    ProviderCooldownPort, ProviderCooldownScope, ProviderLeaseAcquisition, ProviderLeasePort,
     ProviderLeaseRequest, ProviderRefreshPolicy, ProviderRuntimePolicyPort,
     ProviderSchedulingLeaseRequest, ProviderSchedulingState, ProviderScopedCooldown,
-    ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionExclusionPort,
-    ProviderSessionExclusions, ProviderStoreError,
+    ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionBinding,
+    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError,
 };
 use gateway_core::routing::ProviderKind;
 use provider_openai::credential::{
@@ -32,6 +32,7 @@ use provider_openai::credential::{
     ImportCodexOAuthCredential,
 };
 use secrecy::SecretString;
+use tokio::sync::oneshot;
 
 #[derive(Clone)]
 struct StoredAccount {
@@ -51,13 +52,42 @@ type CredentialLoadHook = dyn for<'a> Fn(
 
 #[derive(Default)]
 pub(crate) struct MemoryAccountStore {
+    pub(crate) peer_discovered: AtomicBool,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
+    warmup_states: Mutex<BTreeMap<ProviderAccountId, gateway_core::account::QuotaWarmupState>>,
+    catalogs: Mutex<
+        BTreeMap<
+            ProviderAccountId,
+            (
+                gateway_core::account::AccountCatalogObservation,
+                bytes::Bytes,
+            ),
+        >,
+    >,
     account_reads: AtomicUsize,
+    provider_list_reads: AtomicUsize,
     quota_reads: AtomicUsize,
+    next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    largest_quota_read: AtomicUsize,
     fail_provider_listing: AtomicBool,
     pending_account_reads: bool,
     credential_load_hook: Mutex<Option<Arc<CredentialLoadHook>>>,
     credential_loads: AtomicUsize,
+}
+
+impl gateway_core::account::UpstreamInfoSource for MemoryAccountStore {
+    fn is_peer(&self, _: &ProviderAccount) -> bool {
+        self.peer_discovered.load(Ordering::SeqCst)
+    }
+
+    fn signal(
+        &self,
+        _: &ProviderAccount,
+        _: Option<&str>,
+        _: SystemTime,
+    ) -> Option<gateway_core::account::UpstreamSchedulingSignal> {
+        None
+    }
 }
 
 impl MemoryAccountStore {
@@ -102,12 +132,29 @@ impl MemoryAccountStore {
         base_url: String,
         transport: provider_openai::credential::ResponsesTransport,
     ) {
+        self.seed_api_key_for_protocol(
+            id,
+            base_url,
+            transport,
+            provider_openai::credential::ApiKeyProtocol::Responses,
+        )
+        .await;
+    }
+
+    pub(crate) async fn seed_api_key_for_protocol(
+        &self,
+        id: &str,
+        base_url: String,
+        transport: provider_openai::credential::ResponsesTransport,
+        protocol: provider_openai::credential::ApiKeyProtocol,
+    ) {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             provider_openai::credential::CodexCredentialData::ApiKey(
                 provider_openai::credential::ApiKeyCredentialData {
                     schema_version: 1,
                     installation_id: uuid::Uuid::new_v4().to_string(),
                     base_url,
+                    protocol,
                     api_key: "sk-api-test-only".to_owned(),
                     transport,
                 },
@@ -148,6 +195,38 @@ impl MemoryAccountStore {
             .map(|stored| stored.account.clone())
     }
 
+    pub(crate) fn set_quota_settings(
+        &self,
+        id: &str,
+        limits: gateway_core::account::AccountQuotaSettings,
+    ) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored.account.clone().with_quota_settings(limits, false);
+    }
+
+    pub(crate) fn enable_quota_credits(&self, id: &str) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored.account.clone().with_auto_use_quota_credits(true);
+    }
+
+    pub(crate) fn set_model_access(
+        &self,
+        id: &str,
+        access: gateway_core::account::AccountModelAccess,
+    ) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored.account.clone().with_model_access(access);
+    }
+
     pub(crate) fn set_scheduling(
         &self,
         id: &str,
@@ -179,12 +258,27 @@ impl MemoryAccountStore {
             .with_request_location(location);
     }
 
+    pub(crate) fn largest_quota_read(&self) -> usize {
+        self.largest_quota_read.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn hold_next_quota_read(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (read, ready) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        *self.next_quota_read.lock().unwrap() = Some((read, held));
+        (ready, release)
+    }
+
     pub(crate) fn quota_reads(&self) -> usize {
         self.quota_reads.load(Ordering::SeqCst)
     }
 
     pub(crate) fn account_reads(&self) -> usize {
         self.account_reads.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn provider_list_reads(&self) -> usize {
+        self.provider_list_reads.load(Ordering::SeqCst)
     }
 
     pub(crate) fn has_quota(&self, id: &str) -> bool {
@@ -228,6 +322,112 @@ impl MemoryAccountStore {
 
 #[async_trait]
 impl ProviderAccountStore for MemoryAccountStore {
+    async fn load_quota_warmup_state(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<gateway_core::account::QuotaWarmupState>, StoreError> {
+        let accounts = self.accounts.lock().unwrap();
+        if accounts
+            .get(account.id())
+            .is_none_or(|stored| stored.account.revision() != account.revision())
+        {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.warmup_states
+                .lock()
+                .unwrap()
+                .get(account.id())
+                .cloned()
+                .unwrap_or_default(),
+        ))
+    }
+
+    async fn compare_and_swap_quota_warmup_state(
+        &self,
+        update: gateway_core::account::QuotaWarmupStateUpdate<'_>,
+    ) -> Result<bool, StoreError> {
+        let accounts = self.accounts.lock().unwrap();
+        let Some(stored) = accounts.get(update.account.id()) else {
+            return Ok(false);
+        };
+        if stored.account.revision() != update.account.revision()
+            || !stored.account.enabled()
+            || stored.account.quota_settings() != update.account.quota_settings()
+            || stored.account.credential_state() != update.account.credential_state()
+            || stored.account.quota().access() != update.account.quota().access()
+            || stored.account.quota_paused() != update.account.quota_paused()
+            || stored.quota.as_ref().map(|quota| quota.observed_at)
+                != update.expected_quota_observed_at
+        {
+            return Ok(false);
+        }
+        let mut states = self.warmup_states.lock().unwrap();
+        let state = states.entry(update.account.id().clone()).or_default();
+        if state.version != update.expected_version {
+            return Ok(false);
+        }
+        state.version += 1;
+        state.data = update.data;
+        Ok(true)
+    }
+
+    async fn load_account_catalogs(
+        &self,
+        provider: &ProviderKind,
+    ) -> Result<Vec<gateway_core::account::StoredAccountCatalog>, StoreError> {
+        let accounts = self.accounts.lock().unwrap();
+        let mut groups = BTreeMap::<bytes::Bytes, Vec<_>>::new();
+        for (id, (observation, document)) in self.catalogs.lock().unwrap().iter() {
+            if accounts.get(id).is_some_and(|row| {
+                row.account.provider() == provider
+                    && row.account.enabled()
+                    && matches!(
+                        row.account.credential_state(),
+                        CredentialState::Ready | CredentialState::Unknown
+                    )
+                    && row
+                        .account
+                        .access_token_expires_at()
+                        .is_none_or(|ts| ts > SystemTime::now())
+                    && row.account.revision() == observation.revision
+                    && row.account.plan_type() == observation.plan.as_deref()
+            }) {
+                groups
+                    .entry(document.clone())
+                    .or_default()
+                    .push(observation.clone());
+            }
+        }
+        Ok(groups
+            .into_iter()
+            .map(
+                |(document, accounts)| gateway_core::account::StoredAccountCatalog {
+                    accounts,
+                    document,
+                },
+            )
+            .collect())
+    }
+    async fn save_account_catalog(
+        &self,
+        observation: &gateway_core::account::AccountCatalogObservation,
+        document: &[u8],
+    ) -> Result<bool, StoreError> {
+        let rows = self.accounts.lock().unwrap();
+        if !rows.get(&observation.account_id).is_some_and(|a| {
+            a.account.revision() == observation.revision
+                && a.account.plan_type() == observation.plan.as_deref()
+        }) {
+            return Ok(false);
+        }
+        self.catalogs.lock().unwrap().insert(
+            observation.account_id.clone(),
+            (observation.clone(), bytes::Bytes::copy_from_slice(document)),
+        );
+        Ok(true)
+    }
+
     async fn create_account(&self, input: NewProviderAccount) -> Result<(), StoreError> {
         let mut accounts = self.accounts.lock().expect("account store lock");
         if accounts.contains_key(input.account.id()) {
@@ -275,6 +475,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         &self,
         provider: &ProviderKind,
     ) -> Result<Vec<ProviderAccount>, StoreError> {
+        self.provider_list_reads.fetch_add(1, Ordering::SeqCst);
         if self.fail_provider_listing.load(Ordering::SeqCst) {
             return Err(StoreError::caused_by(
                 StoreErrorKind::Unavailable,
@@ -290,6 +491,36 @@ impl ProviderAccountStore for MemoryAccountStore {
             .lock()
             .expect("account store lock")
             .values()
+            .filter(|stored| stored.account.provider() == provider && stored.account.enabled())
+            .map(|stored| stored.account.clone())
+            .collect())
+    }
+
+    async fn list_for_provider_accounts(
+        &self,
+        provider: &ProviderKind,
+        account_ids: &[ProviderAccountId],
+    ) -> Result<Vec<ProviderAccount>, StoreError> {
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.provider_list_reads.fetch_add(1, Ordering::SeqCst);
+        if self.fail_provider_listing.load(Ordering::SeqCst) {
+            return Err(StoreError::caused_by(
+                StoreErrorKind::Unavailable,
+                std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "PRIVATE_DATABASE_CAUSE",
+                ),
+            ));
+        }
+        // 与 Postgres 实现的调度列表语义一致：停用账号不进入常规候选
+        let accounts = self.accounts.lock().unwrap();
+        Ok(account_ids
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|id| accounts.get(id))
             .filter(|stored| stored.account.provider() == provider && stored.account.enabled())
             .map(|stored| stored.account.clone())
             .collect())
@@ -427,10 +658,39 @@ impl ProviderAccountStore for MemoryAccountStore {
         accounts: &[ProviderAccountId],
     ) -> Result<Vec<QuotaObservation>, StoreError> {
         self.quota_reads.fetch_add(1, Ordering::SeqCst);
-        let stored = self.accounts.lock().expect("account store lock");
-        Ok(accounts
+        self.largest_quota_read
+            .fetch_max(accounts.len(), Ordering::SeqCst);
+        let result = {
+            let stored = self.accounts.lock().expect("account store lock");
+            accounts
+                .iter()
+                .filter_map(|account| stored.get(account)?.quota.clone())
+                .collect()
+        };
+        let held = self.next_quota_read.lock().unwrap().take();
+        if let Some((read, held)) = held {
+            read.send(()).unwrap();
+            held.await.expect("release quota read");
+        }
+        Ok(result)
+    }
+
+    async fn get_quota_versions(
+        &self,
+        ids: &[ProviderAccountId],
+    ) -> Result<Vec<gateway_core::account::QuotaObservationVersion>, StoreError> {
+        let accounts = self.accounts.lock().unwrap();
+        Ok(ids
             .iter()
-            .filter_map(|account| stored.get(account)?.quota.clone())
+            .filter_map(|id| {
+                let stored = accounts.get(id)?;
+                let quota = stored.quota.as_ref()?;
+                Some(gateway_core::account::QuotaObservationVersion {
+                    account_id: id.clone(),
+                    credential_revision: stored.account.revision(),
+                    observed_at: quota.observed_at,
+                })
+            })
             .collect())
     }
 
@@ -442,7 +702,26 @@ impl ProviderAccountStore for MemoryAccountStore {
         let stored = accounts
             .get_mut(&observation.account_id)
             .ok_or_else(|| store_error(StoreErrorKind::InvalidData))?;
-        if stored.account.revision() != observation.expected_revision {
+        if stored.account.revision() != observation.expected_revision
+            || observation
+                .expected_connection
+                .as_ref()
+                .is_some_and(|connection| {
+                    !stored.account.enabled()
+                        || gateway_core::account::UpstreamConnection::for_account(&stored.account)
+                            != *connection
+                })
+        {
+            return Ok(QuotaWriteOutcome::Conflict);
+        }
+        let current_version = stored.quota.as_ref().map(|quota| quota.observed_at);
+        if observation.quota_pause.as_ref().is_some_and(|decision| {
+            &decision.limits != stored.account.quota_settings()
+                || current_version == Some(observation.observed_at)
+                || decision
+                    .merge_base
+                    .is_some_and(|base| base.observed_at != current_version)
+        }) {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         if stored
@@ -472,8 +751,10 @@ impl ProviderAccountStore for MemoryAccountStore {
                 Some(plan_type.clone()),
             ));
         }
+        let paused = observation.quota_pause.as_ref().is_some_and(|v| v.paused);
         stored.quota = Some(observation);
-        stored.account = rebuild_account(&stored.account, replacement);
+        stored.account = rebuild_account(&stored.account, replacement)
+            .with_quota_settings(stored.account.quota_settings().clone(), paused);
         Ok(QuotaWriteOutcome::Updated)
     }
 
@@ -681,6 +962,8 @@ fn rebuild_account(current: &ProviderAccount, rebuild: AccountRebuild) -> Provid
         rebuild.last_error_message,
     )
     .with_scheduling(current.concurrency_limit(), current.weight())
+    .with_quota_settings(current.quota_settings().clone(), current.quota_paused())
+    .with_auto_use_quota_credits(current.auto_use_quota_credits())
     .with_refresh_schedule(rebuild.has_refresh_token, rebuild.next_refresh_at)
     .with_outbound_proxy(current.outbound_proxy().cloned())
     .with_request_location(current.request_location().cloned())
@@ -725,6 +1008,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                                 in_flight: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
+                                quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
                                 failure_rate_basis_points: None,
@@ -773,6 +1057,8 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
+    cursors: Mutex<BTreeMap<(ClientApiKeyId, ProviderKind), u64>>,
+    operation_delay: Duration,
     initial_claim_barrier: Option<Arc<tokio::sync::Barrier>>,
     aliases: Mutex<BTreeMap<(String, String), gateway_core::provider_ports::ProviderSessionAlias>>,
     bindings:
@@ -783,6 +1069,19 @@ pub(crate) struct MemorySessionAffinity {
 }
 
 impl MemorySessionAffinity {
+    pub(crate) fn with_operation_delay(operation_delay: Duration) -> Self {
+        Self {
+            operation_delay,
+            ..Self::default()
+        }
+    }
+
+    async fn delay_operation(&self) {
+        if !self.operation_delay.is_zero() {
+            tokio::time::sleep(self.operation_delay).await;
+        }
+    }
+
     pub(crate) fn with_initial_claim_barrier(participants: usize) -> Self {
         Self {
             initial_claim_barrier: Some(Arc::new(tokio::sync::Barrier::new(participants))),
@@ -853,6 +1152,7 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
         Result<Option<gateway_core::provider_ports::ProviderSessionBinding>, ProviderStoreError>,
     > {
         Box::pin(async move {
+            self.delay_operation().await;
             self.lookups
                 .lock()
                 .expect("lookups")
@@ -869,47 +1169,77 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
         })
     }
 
-    fn compare_and_bind<'a>(
+    fn round_robin_cursor<'a>(
         &'a self,
         provider: &'a ProviderKind,
-        key: &'a ProviderSessionAffinityKey,
-        expected: Option<&'a gateway_core::provider_ports::ProviderSessionBinding>,
-        account: &'a ProviderAccountId,
-        ttl: Duration,
-    ) -> BoxFuture<
-        'a,
-        Result<Option<gateway_core::provider_ports::ProviderSessionBinding>, ProviderStoreError>,
-    > {
+        client: &'a ClientApiKeyId,
+    ) -> BoxFuture<'a, Result<u64, ProviderStoreError>> {
         Box::pin(async move {
-            // 让并发首请求都读到空绑定，再验证发送前的原子认领冲突
-            if expected.is_none()
+            Ok(self
+                .cursors
+                .lock()
+                .unwrap()
+                .get(&(client.clone(), provider.clone()))
+                .copied()
+                .unwrap_or_default())
+        })
+    }
+
+    fn admit_account<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        admission: ProviderAccountAdmission<'a>,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            self.delay_operation().await;
+            if admission
+                .session()
+                .is_some_and(|claim| claim.expected.is_none())
                 && let Some(barrier) = &self.initial_claim_barrier
             {
                 barrier.wait().await;
             }
-            let key = (
-                provider.as_str().to_owned(),
-                key.expose_to_store().to_owned(),
-            );
-            let mut bindings = self.bindings.lock().expect("bindings");
-            if bindings.get(&key) != expected {
-                return Ok(None);
-            }
-            let binding = expected
-                .filter(|binding| binding.account_id() == account)
-                .cloned()
-                .unwrap_or_else(|| {
-                    gateway_core::provider_ports::ProviderSessionBinding::new(
-                        account.clone(),
+            let mut cursors = self.cursors.lock().unwrap();
+            let step = if let ProviderAccountAdmission::RoundRobin {
+                client_key, cursor, ..
+            } = admission
+            {
+                let current = cursors
+                    .entry((client_key.clone(), provider.clone()))
+                    .or_default();
+                if *current != cursor {
+                    return Ok(false);
+                }
+                Some(current)
+            } else {
+                None
+            };
+            if let Some(claim) = admission.session() {
+                let key = (
+                    provider.as_str().to_owned(),
+                    claim.key.expose_to_store().to_owned(),
+                );
+                let mut bindings = self.bindings.lock().unwrap();
+                if bindings.get(&key) != claim.expected {
+                    return Ok(false);
+                }
+                let binding = match claim.expected.filter(|b| b.account_id() == claim.account) {
+                    Some(binding) => binding.clone(),
+                    None => ProviderSessionBinding::new(
+                        claim.account.clone(),
                         uuid::Uuid::new_v4().simple().to_string(),
-                    )
-                    .expect("binding")
-                });
-            bindings.insert(key, binding.clone());
-            self.renewal_ttls.lock().expect("TTLs").push(ttl);
-            Ok(Some(binding))
+                    )?,
+                };
+                bindings.insert(key, binding);
+                self.renewal_ttls.lock().unwrap().push(claim.ttl);
+            }
+            if let Some(cursor) = step {
+                *cursor = cursor.wrapping_add(1);
+            }
+            Ok(true)
         })
     }
+
     fn load_alias<'a>(
         &'a self,
         provider: &'a ProviderKind,
@@ -919,6 +1249,7 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
         Result<Option<gateway_core::provider_ports::ProviderSessionAlias>, ProviderStoreError>,
     > {
         Box::pin(async move {
+            self.delay_operation().await;
             Ok(self
                 .aliases
                 .lock()
@@ -938,6 +1269,7 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
         ttl: Duration,
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
+            self.delay_operation().await;
             let mut aliases = self.aliases.lock().unwrap();
             let current = aliases
                 .entry((
@@ -1084,6 +1416,39 @@ pub(crate) fn profile(account_id: &str) -> CodexAccountProfile {
     }
 }
 
+pub(crate) struct RequestProfileRuntimePolicy(
+    pub(crate) std::sync::Mutex<gateway_core::account::OpaqueProviderData>,
+);
+
+impl gateway_core::provider_ports::ProviderRuntimePolicyPort for RequestProfileRuntimePolicy {
+    fn load_request_profile<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<
+            Option<gateway_core::account::OpaqueProviderData>,
+            gateway_core::provider_ports::ProviderStoreError,
+        >,
+    > {
+        assert_eq!(provider.as_str(), "openai");
+        let profile = self.0.lock().unwrap().clone();
+        Box::pin(async move { Ok(Some(profile)) })
+    }
+
+    fn load_refresh_policy(
+        &self,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<
+            gateway_core::provider_ports::ProviderRefreshPolicy,
+            gateway_core::provider_ports::ProviderStoreError,
+        >,
+    > {
+        Box::pin(async { crate::support::runtime_policy().load_refresh_policy().await })
+    }
+}
+
 pub(crate) struct StaticRuntimePolicy;
 
 impl ProviderRuntimePolicyPort for StaticRuntimePolicy {
@@ -1101,36 +1466,6 @@ impl ProviderRuntimePolicyPort for StaticRuntimePolicy {
 
 pub(crate) fn runtime_policy() -> Arc<dyn ProviderRuntimePolicyPort> {
     Arc::new(StaticRuntimePolicy)
-}
-
-/// 冻结策略可配置的运行时策略 fake；容量熔断触发测试用
-pub(crate) struct StaticFreezePolicy(ProviderFreezePolicy);
-
-impl StaticFreezePolicy {
-    /// 构造带固定冻结策略的端口句柄；命名沿用测试构造器语义
-    #[must_use]
-    pub(crate) fn policy_port(policy: ProviderFreezePolicy) -> Arc<dyn ProviderRuntimePolicyPort> {
-        Arc::new(Self(policy))
-    }
-}
-
-impl ProviderRuntimePolicyPort for StaticFreezePolicy {
-    fn load_refresh_policy(
-        &self,
-    ) -> BoxFuture<'_, Result<ProviderRefreshPolicy, ProviderStoreError>> {
-        Box::pin(async {
-            ProviderRefreshPolicy::try_new(
-                Duration::from_secs(60 * 60),
-                NonZeroU32::new(2).expect("positive concurrency"),
-            )
-        })
-    }
-
-    fn load_freeze_policy(
-        &self,
-    ) -> BoxFuture<'_, Result<ProviderFreezePolicy, ProviderStoreError>> {
-        Box::pin(async { Ok(self.0.clone()) })
-    }
 }
 
 pub(crate) fn secret(access_token: &str) -> CodexOAuthSecret {
@@ -1152,14 +1487,14 @@ pub(crate) fn account_policy() -> gateway_core::account::AccountSelectionPolicy 
 type CooldownReadHook =
     dyn Fn(ProviderAccountId) -> BoxFuture<'static, Result<(), ProviderStoreError>> + Send + Sync;
 
-/// 内存 `ProviderCooldownPort`：实现 `read`/`put_if_later` 与容量失败计数
-/// 证据（openai selector 429 冷却与容量熔断路径用），scope 变体测试不涉及，
-/// 返回占位
+/// 内存账号与模型冷却端口，保留版本和到期时间供选号行为测试
 #[derive(Clone, Default)]
 pub(crate) struct MemoryCooldownPort {
     pub(crate) cooldowns: Arc<Mutex<BTreeMap<ProviderAccountId, ProviderCooldown>>>,
-    capacity_failures: Arc<Mutex<BTreeMap<ProviderAccountId, (u32, u32)>>>,
+    pub(crate) scoped:
+        Arc<Mutex<BTreeMap<(ProviderAccountId, ProviderCooldownScope), ProviderScopedCooldown>>>,
     before_read: Option<Arc<CooldownReadHook>>,
+    before_scoped_read: Option<Arc<CooldownReadHook>>,
 }
 
 impl MemoryCooldownPort {
@@ -1173,18 +1508,44 @@ impl MemoryCooldownPort {
         self
     }
 
-    /// 测试断言用：窗口内累计失败次数与在途峰值
-    #[must_use]
-    pub(crate) fn capacity_evidence(&self, account_id: &ProviderAccountId) -> Option<(u32, u32)> {
-        self.capacity_failures
-            .lock()
-            .expect("capacity failures lock")
-            .get(account_id)
-            .copied()
+    pub(crate) fn with_scoped_read_hook(mut self, hook: Arc<CooldownReadHook>) -> Self {
+        self.before_scoped_read = Some(hook);
+        self
     }
 }
 
 impl ProviderCooldownPort for MemoryCooldownPort {
+    fn read_many<'a>(
+        &'a self,
+        account_ids: &'a [ProviderAccountId],
+    ) -> BoxFuture<'a, Vec<Result<Option<ProviderCooldown>, ProviderStoreError>>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(account_ids.len());
+            for batch in account_ids.chunks(128) {
+                results
+                    .extend(futures::future::join_all(batch.iter().map(|id| self.read(id))).await);
+            }
+            results
+        })
+    }
+
+    fn read_scoped_many<'a>(
+        &'a self,
+        account_ids: &'a [ProviderAccountId],
+        scope: &'a ProviderCooldownScope,
+    ) -> BoxFuture<'a, Vec<Result<Option<ProviderScopedCooldown>, ProviderStoreError>>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(account_ids.len());
+            for batch in account_ids.chunks(128) {
+                results.extend(
+                    futures::future::join_all(batch.iter().map(|id| self.read_scoped(id, scope)))
+                        .await,
+                );
+            }
+            results
+        })
+    }
+
     fn put_if_later(
         &self,
         cooldown: ProviderCooldown,
@@ -1230,17 +1591,39 @@ impl ProviderCooldownPort for MemoryCooldownPort {
 
     fn put_scoped_if_later(
         &self,
-        _cooldown: ProviderScopedCooldown,
+        cooldown: ProviderScopedCooldown,
     ) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move {
+            let mut scoped = self.scoped.lock().unwrap();
+            let key = (cooldown.account_id().clone(), cooldown.scope().clone());
+            let should_write = scoped.get(&key).is_none_or(|current| {
+                current.credential_revision() < cooldown.credential_revision()
+                    || (current.credential_revision() == cooldown.credential_revision()
+                        && current.until() < cooldown.until())
+            });
+            if should_write {
+                scoped.insert(key, cooldown);
+            }
+            Ok(should_write)
+        })
     }
 
     fn read_scoped<'a>(
         &'a self,
-        _account_id: &'a ProviderAccountId,
-        _scope: &'a ProviderCooldownScope,
+        account_id: &'a ProviderAccountId,
+        scope: &'a ProviderCooldownScope,
     ) -> BoxFuture<'a, Result<Option<ProviderScopedCooldown>, ProviderStoreError>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            if let Some(hook) = &self.before_scoped_read {
+                hook(account_id.clone()).await?;
+            }
+            Ok(self
+                .scoped
+                .lock()
+                .unwrap()
+                .get(&(account_id.clone(), scope.clone()))
+                .cloned())
+        })
     }
 
     fn clear_scoped<'a>(
@@ -1259,24 +1642,6 @@ impl ProviderCooldownPort for MemoryCooldownPort {
         Box::pin(async { Ok(false) })
     }
 
-    fn record_capacity_failure<'a>(
-        &'a self,
-        account_id: &'a ProviderAccountId,
-        _window: Duration,
-        in_flight: u32,
-    ) -> BoxFuture<'a, Result<u32, ProviderStoreError>> {
-        Box::pin(async move {
-            let mut failures = self
-                .capacity_failures
-                .lock()
-                .expect("capacity failures lock");
-            let entry = failures.entry(account_id.clone()).or_insert((0, 0));
-            entry.0 = entry.0.saturating_add(1);
-            entry.1 = entry.1.max(in_flight);
-            Ok(entry.0)
-        })
-    }
-
     fn clear_after_success<'a>(
         &'a self,
         account_id: &'a ProviderAccountId,
@@ -1285,30 +1650,13 @@ impl ProviderCooldownPort for MemoryCooldownPort {
         Box::pin(async move {
             let mut cooldowns = self.cooldowns.lock().expect("cooldown lock");
             if cooldowns.get(account_id).is_some_and(|value| {
-                value.kind().is_capacity_freeze() || value.credential_revision() > _through_revision
+                value.kind().is_error_protection()
+                    || value.credential_revision() > _through_revision
             }) {
                 return Ok(());
             }
             cooldowns.remove(account_id);
-            self.capacity_failures
-                .lock()
-                .expect("capacity failures lock")
-                .remove(account_id);
             Ok(())
-        })
-    }
-
-    fn capacity_peak_in_flight<'a>(
-        &'a self,
-        account_id: &'a ProviderAccountId,
-    ) -> BoxFuture<'a, Result<Option<u32>, ProviderStoreError>> {
-        Box::pin(async move {
-            Ok(self
-                .capacity_failures
-                .lock()
-                .expect("capacity failures lock")
-                .get(account_id)
-                .map(|(_, peak)| *peak))
         })
     }
 }

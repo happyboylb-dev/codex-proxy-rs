@@ -69,10 +69,10 @@ impl LiveClaimError {
 
     fn message(self) -> &'static str {
         match self {
-            Self::Missing => "codex live call not found",
-            Self::Busy => "codex live call already has a sideband connection",
-            Self::OwnerMismatch => "codex live call is outside the current API key scope",
-            Self::Invalid => "invalid codex live call id",
+            Self::Missing => "The voice call was not found or has expired.",
+            Self::Busy => "The voice call already has an active event connection.",
+            Self::OwnerMismatch => "This API key cannot access the voice call.",
+            Self::Invalid => "The voice call ID is invalid.",
         }
     }
 }
@@ -252,10 +252,7 @@ impl CodexProvider {
                 request_url: &self.live_calls_url,
                 attempt: &context,
                 session_affinity: session_affinity.as_ref(),
-                model: CodexSelectionModel::Requested(upstream_model.as_str()),
-                // realtime calls 端点绑定 ChatGPT OAuth 身份；在候选阶段就排除
-                // API Key 账号，避免混合账号池选中不支持语音的账号后必然失败。
-                requires_oauth: true,
+                model: CodexSelectionModel::Live(upstream_model.as_str()),
             })
             .await
             .map_err(map_selection_error)?;
@@ -346,6 +343,7 @@ impl CodexProvider {
                 provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
             })?,
         )
+        .with_credential_revision(lease.account().revision())
         .with_account_snapshot(Some(
             gateway_core::account::AccountHistorySnapshot::from_account(lease.account()),
         ))
@@ -367,9 +365,9 @@ impl CodexProvider {
             .collect::<Vec<_>>();
         let events = cold_live_call_stream(ColdLiveCall {
             client: self
-                .client_for_request(&context)?
+                .client_for_request(&context, lease.account())?
                 .for_account(lease.account())
-                .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, false).error)?
+                .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
                 .with_responses_api_base_url(lease.authentication().responses_api_base_url())
                 .with_middleware_headers(middleware_headers)
                 .with_outbound_middleware(outbound_middleware),
@@ -420,12 +418,13 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
             client: &client,
+            image_endpoint: false,
             selector: &request.selector,
             quota: &request.quota,
             response_origin: &request.response_origin,
             cyber_policy_scope: None,
             allows_account_state_mutation,
-            allows_capacity_feedback: !request.context.is_diagnostic_required_account(),
+            upstream_model: None,
         };
         let active_account = request.lease.account().clone();
         let authorization = request
@@ -435,13 +434,18 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
             .map_err(|_| {
                 provider_error(ProviderErrorKind::Unauthorized, UpstreamSendState::NotSent)
             })?;
+        let installation_id = profile.effective_installation_id(
+            request.context.client_api_key_ref(),
+            request.lease.account_id(),
+            request.lease.installation_id(),
+        );
         let request_id = request.context.request_id().as_str().to_owned();
         let trace = request.context.trace();
         let mut request_context = CodexRequestContext::auxiliary(
             authorization.expose_secret(),
             active_account.upstream_account_id(),
             &request_id,
-            Some(request.lease.installation_id()),
+            Some(&installation_id),
         );
         request_context.trace = Some(&trace);
         request_context.account_selection = CodexAccountSelectionTelemetry::new(
@@ -475,7 +479,7 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
                 error,
             );
         }
-        let response = match attempt.map_err(map_handshake_attempt_error) {
+        let response = match attempt.map_err(|error| map_handshake_attempt_error(error, &active_account)) {
             Ok(response) => response,
             Err(mut failure) => {
                 if let Some(observation) = failure.observation.take() {
@@ -522,7 +526,7 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
 
         let response_meta = ResponseMeta::for_provider_endpoint(&request_id);
         yield ProviderEvent::canonical(GatewayEvent::Started(response_meta.clone()));
-        let wire = ProtocolWireEvent::raw_http_body(PROVIDER_NAME, response.body).map_err(|_| {
+        let wire = ProtocolWireEvent::raw_http_body(OPENAI_PROTOCOL, response.body).map_err(|_| {
             provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
         })?;
         yield ProviderEvent::wire(wire);
@@ -565,23 +569,29 @@ impl CodexLiveGateway {
             .store()
             .get_account(account_id)
             .await
-            .map_err(|_| credential_unavailable("codex live pinned account is unavailable"))?
-            .ok_or_else(|| credential_unavailable("codex live pinned account is unavailable"))?;
+            .map_err(|_| credential_unavailable("The account for this voice call is unavailable."))?
+            .ok_or_else(|| {
+                credential_unavailable("The account for this voice call is unavailable.")
+            })?;
         if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(LiveGatewayError::new(
                 LiveGatewayErrorKind::Unsupported,
-                "codex live requires an OAuth codex account",
+                "Voice calls require an OpenAI OAuth account.",
             ));
         }
         let credential = self
             .repository
             .load_runtime_credential(&account)
             .await
-            .map_err(|_| credential_unavailable("codex live pinned credential is unavailable"))?;
+            .map_err(|_| {
+                credential_unavailable("The credentials for this voice call are unavailable.")
+            })?;
         let authorization = credential
             .authentication
             .authorization_header()
-            .map_err(|_| credential_unavailable("codex live pinned credential is unusable"))?;
+            .map_err(|_| {
+                credential_unavailable("The credentials for this voice call are invalid.")
+            })?;
         Ok((account, authorization, credential.installation_id))
     }
 
@@ -611,9 +621,9 @@ fn map_sideband_dial_error(error: CodexWebSocketExchangeError) -> LiveGatewayErr
             )
             .with_upstream(upstream.status_code, body)
         }
-        other => LiveGatewayError::new(
-            LiveGatewayErrorKind::UpstreamUnavailable,
-            format!("codex live sideband upstream unavailable: {other}"),
+        other => local_live_error(
+            CodexClientError::WebSocket(other),
+            "The voice connection could not be established.",
         ),
     }
 }
@@ -640,11 +650,21 @@ fn map_live_http_error(error: CodexClientError) -> LiveGatewayError {
             ),
         )
         .with_upstream(status.as_u16(), Some(Bytes::from(body))),
-        other => LiveGatewayError::new(
-            LiveGatewayErrorKind::UpstreamUnavailable,
-            format!("codex live upstream call failed: {other}"),
-        ),
+        other => local_live_error(other, "The voice call request could not be completed."),
     }
+}
+
+fn local_live_error(error: CodexClientError, message: &'static str) -> LiveGatewayError {
+    // 本地传输异常可能包含 URL 或代理上下文；客户端提示与现有安全诊断各自保留
+    if let Some(diagnostic) = super::failure::client_diagnostic(&error, false) {
+        tracing::warn!(
+            stage = diagnostic.stage(),
+            code = diagnostic.code(),
+            detail = diagnostic.as_str(),
+            "Codex Live request failed"
+        );
+    }
+    LiveGatewayError::new(LiveGatewayErrorKind::UpstreamUnavailable, message)
 }
 
 impl LiveGateway for CodexLiveGateway {
@@ -667,10 +687,15 @@ impl LiveGateway for CodexLiveGateway {
             let claim = LiveCallClaim::new(Arc::clone(&self.registry), request.call_id.to_owned());
             let (account, authorization, installation_id) =
                 self.load_pinned_credential(&account_id).await?;
+            let installation_id = profile.effective_installation_id(
+                request.client_api_key_id,
+                &account_id,
+                &installation_id,
+            );
             if !account.enabled() {
                 return Err(LiveGatewayError::new(
                     LiveGatewayErrorKind::OwnerMismatch,
-                    "codex live pinned account is disabled",
+                    "The account for this voice call is disabled.",
                 ));
             }
             let endpoint = Self::sideband_endpoint(request.style, request.call_id);
@@ -725,6 +750,11 @@ impl LiveGateway for CodexLiveGateway {
                 })?;
             let (account, authorization, installation_id) =
                 self.load_pinned_credential(&account_id).await?;
+            let installation_id = profile.effective_installation_id(
+                request.client_api_key_id,
+                &account_id,
+                &installation_id,
+            );
             // hangup 与引导同源：必须走钉住账号的出口代理与连接池，
             // 不能使用共享 client 直连发出。
             let client = self
@@ -735,7 +765,7 @@ impl LiveGateway for CodexLiveGateway {
                 .map_err(|_| {
                     LiveGatewayError::new(
                         LiveGatewayErrorKind::CredentialUnavailable,
-                        "codex live hangup account client is unavailable",
+                        "The account connection for this voice call is unavailable.",
                     )
                 })?;
             let request_id = Uuid::new_v4().to_string();

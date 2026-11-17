@@ -1,7 +1,8 @@
 //! 验证 Codex 会话身份优先级、轮次元数据与多代理模式解析
 
 use gateway_protocol::openai::{
-    codex_responses_request_semantics, codex_session_id, codex_thread_id,
+    codex_responses_request_semantics, codex_responses_request_semantics_with_turn_metadata,
+    codex_session_id, codex_thread_id,
 };
 use serde_json::{Map, Value, json};
 
@@ -21,6 +22,56 @@ fn reasoning_effort_should_observe_unsigned_numbers_without_changing_the_body() 
         let semantics = codex_responses_request_semantics(&body, &Map::new());
         assert_eq!(semantics.reasoning_effort.as_deref(), expected);
         assert_eq!(body["reasoning"]["effort"], effort);
+    }
+}
+
+#[test]
+fn reasoning_effort_should_follow_the_latest_configuration_update() {
+    for (input, previous_id, inherited, expected) in [
+        (json!([]), None, None, "medium"),
+        (json!([]), Some("resp_previous"), Some("high"), "high"),
+        (json!([]), None, Some("high"), "medium"),
+        (
+            json!([
+                {"type":"configuration_update","reasoning":{"effort":"high"}},
+                {"type":"message","role":"user","content":"first turn"},
+                {"type":"configuration_update","reasoning":{"effort":"low"}},
+                {"type":"message","role":"user","content":"next turn"}
+            ]),
+            Some("resp_previous"),
+            Some("max"),
+            "low",
+        ),
+        (
+            json!([{"type":"configuration_update","reasoning":{"effort":64}}]),
+            None,
+            None,
+            "64",
+        ),
+        (
+            json!([{"type":"configuration_update","reasoning":{"effort":" future-value "}}]),
+            None,
+            None,
+            "future-value",
+        ),
+        (
+            json!([{"type":"message","role":"user","reasoning":{"effort":"high"},
+                "content":"configuration_update: high"}]),
+            None,
+            None,
+            "medium",
+        ),
+    ] {
+        let body = object(json!({
+            "reasoning":{"effort":"medium"},
+            "input":input,
+            "previous_response_id":previous_id,
+        }));
+        let original = body.clone();
+        let semantics =
+            codex_responses_request_semantics_with_turn_metadata(&body, None, inherited);
+        assert_eq!(semantics.reasoning_effort.as_deref(), Some(expected));
+        assert_eq!(body, original);
     }
 }
 
@@ -147,7 +198,7 @@ fn codex_semantics_should_use_protocol_context_before_body_metadata() {
 
 #[test]
 fn codex_semantics_should_detect_ultra_preset_from_proactive_multi_agent() {
-    let body = object(json!({
+    let mut body = object(json!({
         "model": "gpt-test",
         "reasoning": {"effort": "max"},
         "input": [
@@ -167,6 +218,58 @@ fn codex_semantics_should_detect_ultra_preset_from_proactive_multi_agent() {
     assert_eq!(semantics.reasoning_effort.as_deref(), Some("max"));
     assert_eq!(semantics.reasoning_preset, Some("ultra"));
     assert!(!semantics.compact);
+
+    for (role, message_type, expected) in [
+        ("system", Some("message"), Some("ultra")),
+        ("system", None, None),
+        ("system", Some("function_call"), None),
+        ("user", Some("message"), None),
+        (" system ", Some("message"), None),
+    ] {
+        let mut shaped = body.clone();
+        let item = shaped["input"][0].as_object_mut().unwrap();
+        item.insert("role".to_owned(), json!(role));
+        if let Some(message_type) = message_type {
+            item.insert("type".to_owned(), json!(message_type));
+        } else {
+            item.remove("type");
+        }
+        assert_eq!(
+            codex_responses_request_semantics(&shaped, &Map::new()).reasoning_preset,
+            expected
+        );
+    }
+
+    for (effort, expected_preset) in [("high", None), ("max", Some("ultra"))] {
+        body["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"configuration_update","reasoning":{"effort":effort}}));
+        let semantics = codex_responses_request_semantics(&body, &Map::new());
+        assert_eq!(semantics.reasoning_effort.as_deref(), Some(effort));
+        assert_eq!(semantics.reasoning_preset, expected_preset);
+    }
+}
+
+#[test]
+fn empty_authoritative_turn_metadata_does_not_fall_back_to_body_aliases() {
+    for (context, body) in [
+        (
+            json!({"turn_metadata":""}),
+            json!({"turnMetadata":"{\"request_kind\":\"review\"}"}),
+        ),
+        (
+            json!({"turn_metadata":" "}),
+            json!({"turnMetadata":"{\"request_kind\":\"review\"}"}),
+        ),
+        (
+            json!({}),
+            json!({"turnMetadata":"","turn_metadata":"{\"request_kind\":\"review\"}"}),
+        ),
+    ] {
+        let semantics = codex_responses_request_semantics(&object(body), &object(context));
+        assert_eq!(semantics.request_kind, None);
+    }
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -204,5 +307,44 @@ fn account_identity_does_not_infer_a_session_from_turn_or_cache_keys() {
         json!({"input":"hello"}),
     ] {
         assert_eq!(codex_account_session_id(&object(body), &Map::new()), None);
+    }
+}
+
+#[test]
+fn request_observation_classifies_prewarm_from_generate() {
+    for (generate, request_kind, expected_kind) in [
+        (Some(json!(false)), None, Some("prewarm")),
+        (Some(json!(false)), Some("prewarm"), Some("prewarm")),
+        (Some(json!(false)), Some("review"), Some("prewarm")),
+        (Some(json!(true)), Some("prewarm"), None),
+        (None, Some("prewarm"), None),
+        (Some(json!(null)), Some("prewarm"), None),
+        (Some(json!("false")), Some("prewarm"), None),
+        (None, Some("review"), Some("review")),
+        (None, None, None),
+    ] {
+        let mut body = Map::from_iter([
+            ("model".to_owned(), json!("gpt-test")),
+            ("input".to_owned(), json!("hello")),
+            ("store".to_owned(), json!(false)),
+        ]);
+        if let Some(generate) = generate {
+            body.insert("generate".to_owned(), generate);
+        }
+        let context = Map::from_iter([(
+            "turn_metadata".to_owned(),
+            Value::String(
+                json!({"request_kind": request_kind, "subagent_kind": "worker"}).to_string(),
+            ),
+        )]);
+        let observation = codex_responses_request_semantics(&body, &context);
+
+        assert_eq!(
+            observation.request_kind.as_deref(),
+            expected_kind,
+            "generate={:?}, request_kind={request_kind:?}",
+            body.get("generate"),
+        );
+        assert_eq!(observation.subagent_kind.as_deref(), Some("worker"));
     }
 }

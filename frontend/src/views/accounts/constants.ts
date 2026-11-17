@@ -12,6 +12,7 @@ export interface AccountQuotaWindowEntry {
 
 export const usageWindowLabels = computed<Record<AccountUsage['windowKind'], string>>(() => ({
   general: t('accounts.usage.windows.general'),
+  daily: t('accounts.usage.windows.daily'),
   weekly: t('accounts.usage.windows.weekly'),
   monthly: t('accounts.usage.windows.monthly'),
   quota: t('accounts.usage.windows.quota'),
@@ -105,6 +106,7 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
 
 export const statusLabels = computed<Record<AccountStatus, string>>(() => ({
   normal: t('common.status.healthy'),
+  quota_paused: t('accounts.quotaSettings.badge'),
   quota_exhausted: t('accounts.fields.quotaExhausted'),
   rate_limited: t('accounts.fields.rateLimiting'),
   disabled: t('accounts.fields.deactivated'),
@@ -113,6 +115,7 @@ export const statusLabels = computed<Record<AccountStatus, string>>(() => ({
 
 export const statusTones: Record<AccountStatus, 'success' | 'danger' | 'warning' | 'info' | 'normal'> = {
   normal: 'success',
+  quota_paused: 'warning',
   quota_exhausted: 'warning',
   rate_limited: 'warning',
   disabled: 'normal',
@@ -125,6 +128,7 @@ export const accountStatusFilterOptions = computed(() => ([
     value: '',
   },
   { label: statusLabels.value.normal, value: 'normal' },
+  { label: statusLabels.value.quota_paused, value: 'quota_paused' },
   { label: statusLabels.value.quota_exhausted, value: 'quota_exhausted' },
   { label: statusLabels.value.rate_limited, value: 'rate_limited' },
   { label: statusLabels.value.disabled, value: 'disabled' },
@@ -190,14 +194,14 @@ export function groupedAccountQuotaWindows(windows: AccountQuotaWindow[]) {
 
 export function modelSuccessRateTextClass(successRate: number | null) {
   if (successRate === null)
-    return 'text-cp-text-quaternary'
+    return 'text-z-text-quaternary'
   if (successRate >= 99.5)
-    return 'text-cp-success-text'
+    return 'text-z-success-text'
   if (successRate >= 98)
-    return 'text-cp-cyan-text'
+    return 'text-z-cyan-text'
   if (successRate >= 95)
-    return 'text-cp-warning-text'
-  return 'text-cp-error-text'
+    return 'text-z-warning-text'
+  return 'text-z-error-text'
 }
 
 function compareQuotaWindows(left: AccountQuotaWindow, right: AccountQuotaWindow) {

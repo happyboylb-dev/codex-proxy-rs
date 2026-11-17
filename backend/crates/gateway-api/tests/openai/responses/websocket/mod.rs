@@ -19,7 +19,7 @@ use axum::{
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt, future::BoxFuture};
 use gateway_api::openai::responses::{
-    DecodedResponsesRequest, OpenAiRequestHeaders, ResponseCreateFrameError,
+    DecodedGenerationRequest, OpenAiRequestHeaders, ResponseCreateFrameError,
     decode_response_create_with_context,
 };
 use gateway_core::account::ProviderAccountId;
@@ -69,7 +69,7 @@ use crate::openai::{
 fn decode_response_create_with_turn_header(
     payload: Value,
     opening_turn_metadata: &'static str,
-) -> DecodedResponsesRequest {
+) -> DecodedGenerationRequest {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-codex-turn-metadata",
@@ -1114,6 +1114,7 @@ async fn websocket_disconnect_during_core_settlement_finishes_charge_before_rele
     let lifecycle = Arc::new(SettlementConnectionLifecycle::default());
     let admin = crate::admin::AdminTestFixture::new().await;
     let app = gateway_api::initialize(
+        uuid::Uuid::nil(),
         gateway_api::ApiConfig {
             asset_directory: std::env::temp_dir(),
             cors_allowed_origins: Vec::new(),
@@ -1206,6 +1207,50 @@ fn upgrade_request(authorization: &str) -> Request<Body> {
         .header("sec-websocket-key", TEST_WEBSOCKET_KEY)
         .body(Body::empty())
         .expect("build WebSocket upgrade request")
+}
+
+#[tokio::test]
+async fn official_core_version_gate_should_run_before_websocket_upgrade() {
+    let app = api_router(ModelsExecution::with_cli_min("0.162.0")).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    for version in ["0.158.0", "0.162.0"] {
+        let mut request = format!("ws://{address}/v1/responses")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer sk_models_test"),
+        );
+        request.headers_mut().insert(
+            "user-agent",
+            HeaderValue::from_str(&format!(
+                "codex-tui/{version} (Mac OS 26.6.2; arm64) Apple_Terminal (codex-tui; 0.165.0)"
+            ))
+            .unwrap(),
+        );
+        let result = connect_async(request).await;
+        if version == "0.162.0" {
+            let (mut socket, response) = result.expect("current Core upgrades successfully");
+            assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+            socket.close(None).await.unwrap();
+        } else {
+            let tokio_tungstenite::tungstenite::Error::Http(response) =
+                result.expect_err("old Core must not upgrade")
+            else {
+                panic!("expected an HTTP version rejection");
+            };
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let value: Value = serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+            assert_eq!(value["error"]["code"], "client_version_too_old");
+            assert_eq!(value["error"]["current_version"], "0.158.0");
+            assert_eq!(value["error"]["min_version"], "0.162.0");
+        }
+    }
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test]

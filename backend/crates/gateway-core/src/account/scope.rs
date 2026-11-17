@@ -48,6 +48,7 @@ pub struct RuntimeAccount {
     provider_kind: ProviderKind,
     group_ids: Arc<BTreeSet<AccountGroupId>>,
     model_access: super::AccountModelAccess,
+    direct_authentication_kind: Option<String>,
 }
 
 impl RuntimeAccount {
@@ -57,6 +58,7 @@ impl RuntimeAccount {
             provider_kind,
             group_ids: Arc::new(group_ids),
             model_access: super::AccountModelAccess::all(),
+            direct_authentication_kind: None,
         }
     }
 
@@ -64,6 +66,23 @@ impl RuntimeAccount {
     pub fn with_model_access(mut self, model_access: super::AccountModelAccess) -> Self {
         self.model_access = model_access;
         self
+    }
+
+    /// Provider 确认该认证方式直接使用自身资源，而非继续转供另一个节点
+    #[must_use]
+    pub fn with_direct_authentication_kind(mut self, kind: Option<String>) -> Self {
+        self.direct_authentication_kind = kind;
+        self
+    }
+
+    #[must_use]
+    pub const fn is_direct_account(&self) -> bool {
+        self.direct_authentication_kind.is_some()
+    }
+
+    #[must_use]
+    pub fn direct_authentication_kind(&self) -> Option<&str> {
+        self.direct_authentication_kind.as_deref()
     }
 
     #[must_use]
@@ -258,6 +277,20 @@ pub struct FrozenAccountScope {
 }
 
 impl FrozenAccountScope {
+    /// 枚举冻结权限实际允许的账号，保留所有分组和请求局部约束
+    pub fn allowed_account_ids(&self) -> impl Iterator<Item = &ProviderAccountId> {
+        self.directory.accounts.keys().filter(|id| self.allows(id))
+    }
+
+    /// 共享 Key 删除最后一个分组后保持空池，不得回退到全池
+    #[must_use]
+    pub fn requiring_groups(mut self) -> Self {
+        if matches!(self.client_scope, ClientRoutingScope::AllAccounts) {
+            self.provider_kinds = Arc::default();
+        }
+        self
+    }
+
     /// Key 绑定分组合并后的生图权限，与账号成员资格一同冻结
     #[must_use]
     pub const fn with_image_generation(mut self, allowed: bool) -> Self {

@@ -15,18 +15,18 @@ use gateway_core::metering::{
     CurrencyCode, Decimal, Money, ProviderReportedCost, Usage,
 };
 use gateway_core::upstream::UpstreamSendState;
+use gateway_protocol::openai::OPENAI_PROTOCOL;
 use gateway_protocol::openai::events::{TokenUsage, billable_usage_is_complete, extract_usage};
 use gateway_protocol::openai::sse::{SseEvent, SseEventDecoder};
 use serde_json::Value;
 
 use super::request::{GrokResponseTransform, GrokResponsesRequest};
-use super::{classify_grok_quota_failure, scrub_account_fingerprints};
+use super::upstream_error::{classify_grok_quota_failure, scrub_account_fingerprints};
 
 const CONTENTS_PER_OUTPUT: u32 = 1_024;
 const LONG_CONTEXT_THRESHOLD: u64 = 200_000;
 const GROK_PING_SSE_COMMENT: &[u8] = b": ping\n\n";
 const XAI_RESPONSE_PROTOCOL: &str = "xai";
-const OPENAI_RESPONSE_PROTOCOL: &str = "openai";
 
 pub(crate) struct GrokDecodedResponseBatch {
     pub(crate) source_events: Vec<ProviderEvent>,
@@ -311,7 +311,7 @@ impl NativeResponseTranslator for GrokNativeResponseTranslator {
     }
 
     fn target_protocol(&self) -> &str {
-        OPENAI_RESPONSE_PROTOCOL
+        OPENAI_PROTOCOL
     }
 
     fn translate(
@@ -344,7 +344,7 @@ impl NativeResponseTranslator for GrokNativeResponseTranslator {
             .is_some_and(|frame| frame.as_ref() == GROK_PING_SSE_COMMENT)
         {
             return ProtocolWireEvent::raw_sse(
-                OPENAI_RESPONSE_PROTOCOL,
+                OPENAI_PROTOCOL,
                 bytes::Bytes::from_static(GROK_PING_SSE_COMMENT),
             )
             .map(|wire| vec![wire])
@@ -485,7 +485,7 @@ impl GrokCanonicalDecoder {
                 )
                 .map_err(|_| protocol_error_marker())?;
                 let projected_wire = ProtocolWireEvent::raw_sse(
-                    OPENAI_RESPONSE_PROTOCOL,
+                    OPENAI_PROTOCOL,
                     bytes::Bytes::from_static(GROK_PING_SSE_COMMENT),
                 )
                 .map_err(|_| protocol_error_marker())?;
@@ -937,7 +937,7 @@ fn project_response_event(
             Some(transformed_type.clone())
         };
         let wire = ProtocolWireEvent::json_with_sse_metadata(
-            OPENAI_RESPONSE_PROTOCOL,
+            OPENAI_PROTOCOL,
             wire_event,
             value,
             (index == 0).then(|| sse_id.map(str::to_owned)).flatten(),
@@ -1201,7 +1201,11 @@ fn incomplete_finish_reason(response: &Value) -> FinishReason {
 
 fn upstream_event_error(value: &Value) -> ProviderError {
     let code = upstream_error_field(value, "code");
-    let error_type = upstream_error_field(value, "type");
+    // 顶层 type 是 SSE 事件名，只有错误对象内的 type 才属于上游错误事实
+    let error_type = value
+        .pointer("/error/type")
+        .or_else(|| value.pointer("/response/error/type"))
+        .and_then(Value::as_str);
     let message = upstream_error_field(value, "message");
     let kind = if classify_grok_quota_failure(code, error_type, message).is_some() {
         ProviderErrorKind::QuotaExhausted
@@ -1215,9 +1219,23 @@ fn upstream_event_error(value: &Value) -> ProviderError {
             _ => ProviderErrorKind::Unavailable,
         }
     };
-    let mut error = ProviderError::new(kind, UpstreamSendState::Sent).with_raw_upstream_error(
-        gateway_core::error::RawUpstreamError::new(value.to_string()),
-    );
+    let mut error = ProviderError::new(kind, UpstreamSendState::Sent)
+        .with_raw_upstream_error(gateway_core::error::RawUpstreamError::new(
+            value.to_string(),
+        ))
+        .with_upstream_failure_fields(gateway_core::upstream::UpstreamFailureFields {
+            status: value
+                .get("status")
+                .or_else(|| value.get("status_code"))
+                .or_else(|| value.pointer("/error/status"))
+                .or_else(|| value.pointer("/response/error/status"))
+                .and_then(Value::as_u64)
+                .and_then(|value| u16::try_from(value).ok())
+                .filter(|value| (400..=599).contains(value)),
+            code: code.map(str::to_owned),
+            error_type: error_type.map(str::to_owned),
+            message: message.map(str::to_owned),
+        });
     if let Some(code) = code {
         error = error.with_upstream_code(OpaqueUpstreamValue::new(code.to_owned()));
     }

@@ -30,6 +30,10 @@ export interface CustomClientProfileSelection {
 
 export type ClientProfileSelection = PresetClientProfileSelection | CustomClientProfileSelection
 
+export function isValidInstallationSeed(value: unknown) {
+  return value == null || value === '' || (typeof value === 'string' && value.length === 36 && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value))
+}
+
 export interface ClientProfileOptions {
   presets: ClientProfilePreset[]
   globalConfiguration: ClientProfileSelection
@@ -69,7 +73,6 @@ export function getClientProfileOptions() {
   return request<ClientProfileOptions>({
     url: '/api/admin/settings/client-profiles/openai',
     method: 'GET',
-    silent: true,
   })
 }
 
@@ -120,7 +123,6 @@ export function getXaiClientProfileOptions() {
   return request<XaiClientProfileOptions>({
     url: '/api/admin/settings/client-profiles/xai',
     method: 'GET',
-    silent: true,
   })
 }
 

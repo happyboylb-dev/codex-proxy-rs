@@ -9,7 +9,7 @@ defineProps<{
 function valueClass(item: { mono?: boolean, wrap?: boolean }) {
   if (item.wrap) {
     return [
-      'mt-1.5 mb-0 min-w-0 text-cp-sm leading-snug font-bold text-cp-text',
+      'mt-1.5 mb-0 min-w-0 text-z-sm leading-snug font-bold text-z-text',
       item.mono ? 'font-mono tabular-nums wrap-break-word' : undefined,
     ]
   }
@@ -28,7 +28,7 @@ function valueClass(item: { mono?: boolean, wrap?: boolean }) {
       <dt :class="fieldLabelClass">
         {{ item.label }}
       </dt>
-      <dd :class="valueClass(item)" :title="displayValue(item.value)">
+      <dd :class="valueClass(item)" :title="item.wrap ? undefined : displayValue(item.value)">
         {{ displayValue(item.value) }}
       </dd>
     </div>

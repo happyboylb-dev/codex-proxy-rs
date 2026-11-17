@@ -7,14 +7,13 @@ use std::time::{Duration, Instant, SystemTime};
 use async_trait::async_trait;
 use futures::{StreamExt, future::BoxFuture};
 use gateway_core::account::{
-    AccountEligibilityPolicy, AccountFeedbackStats, ProviderAccount, ProviderAccountId,
-    ProviderAccountStore,
+    AccountFeedbackStats, ProviderAccount, ProviderAccountId, ProviderAccountStore,
 };
 use gateway_core::engine::continuation::ContinuationBinding;
 use gateway_core::engine::middleware::MiddlewareHeader;
 use gateway_core::engine::provider::{
-    EventStream, Provider, ProviderCallMetadata, ProviderRequest, ProviderRequestObservation,
-    ProviderSelectionObservation, ProviderStream,
+    EventStream, Provider, ProviderCallMetadata, ProviderRequest, ProviderSelectionObservation,
+    ProviderStream,
 };
 use gateway_core::engine::upstream_adapter::UpstreamAdapterSelection;
 use gateway_core::engine::{AttemptContext, ContinuationAttempt};
@@ -40,7 +39,7 @@ use gateway_core::task::{
     WorkerTaskError,
 };
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
-use gateway_protocol::openai::codex_responses_request_semantics;
+use gateway_protocol::openai::OPENAI_PROTOCOL;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
@@ -154,6 +153,10 @@ impl GrokBuildProvider {
 
 #[async_trait]
 impl Provider for GrokBuildProvider {
+    fn is_direct_account(&self, authentication_kind: &str) -> bool {
+        crate::credential::is_direct_account_kind(authentication_kind)
+    }
+
     fn resolve_request_profile(
         &self,
         configuration: &gateway_core::account::OpaqueProviderData,
@@ -177,30 +180,6 @@ impl Provider for GrokBuildProvider {
 
     fn catalog_generation(&self) -> ProviderCatalogGeneration {
         self.catalog.catalog_generation()
-    }
-
-    fn request_observation(
-        &self,
-        operation: &Operation,
-        _client_api_key_id: &gateway_core::policy::ClientApiKeyId,
-    ) -> ProviderRequestObservation {
-        let Operation::Generate(request) = operation else {
-            return ProviderRequestObservation::default();
-        };
-        let payload = request.protocol_payload();
-        if payload.protocol() != "openai" {
-            return ProviderRequestObservation::default();
-        }
-        let semantics = codex_responses_request_semantics(payload.body(), payload.context());
-        ProviderRequestObservation {
-            requested_model: None,
-            reasoning_effort: semantics.reasoning_effort,
-            reasoning_preset: semantics.reasoning_preset.map(str::to_owned),
-            request_kind: semantics.request_kind,
-            subagent_kind: semantics.subagent_kind,
-            compact: semantics.compact,
-            continuation: Default::default(),
-        }
     }
 
     async fn query_model_capabilities(
@@ -384,7 +363,7 @@ impl GrokBuildProvider {
         let Operation::Generate(generate) = operation else {
             return Err(protocol_not_sent());
         };
-        if generate.protocol_payload().protocol() != "openai"
+        if generate.protocol_payload().protocol() != OPENAI_PROTOCOL
             || native_request_requirements(&generate) != frozen_requirements
         {
             return Err(provider_error(
@@ -640,7 +619,7 @@ fn grok_selection_facts(
     } else {
         decode_xai_session_state(generate)?
     };
-    let native_source = !adapted && generate.protocol_payload().protocol() == "openai";
+    let native_source = !adapted && generate.protocol_payload().protocol() == OPENAI_PROTOCOL;
     let native_compaction =
         native_source && crate::transport::compaction::has_terminal_compaction_trigger(generate);
     let (selection_model, operation_account, affinity) = if native_compaction {
@@ -721,11 +700,7 @@ async fn select_grok_session(
         context.request_policy_context().cloned(),
         context.attempt_index(),
     )
-    .with_eligibility_policy(if context.is_diagnostic_required_account() {
-        AccountEligibilityPolicy::BypassForDiagnostic
-    } else {
-        AccountEligibilityPolicy::Enforce
-    })
+    .with_eligibility_policy(context.account_eligibility())
     .with_affinity(affinity);
     selection.upstream_context = Some(context.clone());
     selection.adapter_required = adapter_required;
@@ -772,6 +747,7 @@ fn provider_call_metadata(
         selected.account_id().clone(),
         UpstreamTransport::new(HTTP_SSE_TRANSPORT).map_err(|_| protocol_not_sent())?,
     )
+    .with_credential_revision(selected.credential_revision())
     .with_account_snapshot(selected.account_snapshot().cloned())
     .with_selection_observation(ProviderSelectionObservation::new(
         account_selection_wait_ms,
@@ -898,6 +874,7 @@ fn grok_model_presentation(model: &GrokCatalogModel) -> ModelPresentation {
         .iter()
         .map(|effort| effort.as_str().to_owned())
         .collect::<Vec<_>>();
+    let reasoning_summary = reasoning_efforts.iter().any(|effort| effort != "none");
     let default_reasoning = model
         .capabilities()
         .default_reasoning_effort()
@@ -913,6 +890,7 @@ fn grok_model_presentation(model: &GrokCatalogModel) -> ModelPresentation {
         model.metadata().description().map(str::to_owned),
     )
     .with_reasoning(default_reasoning, reasoning_efforts)
+    .with_reasoning_summary(reasoning_summary)
     .with_context_window_tokens(context_window_tokens)
     .with_max_context_window_tokens(
         model

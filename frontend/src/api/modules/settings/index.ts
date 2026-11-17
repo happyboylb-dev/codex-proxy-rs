@@ -1,23 +1,18 @@
 import type { RequestOptions } from '../../request'
-import type { ProxyLocationDetection } from '../proxies'
+import type { RequestLocation, RequestLocationDetection } from '../../types/location'
 import type { CodexPrivacyPolicy } from './privacy'
 import type { ClientProfileSelection, ProviderRequestProfiles, ProviderRequestProfileUpdates, XaiClientProfileSelection } from './profiles'
+import type { AccountErrorProtection } from './protection'
 import request from '../../request'
 
 export * from './backups'
 export * from './pricing'
 export * from './privacy'
+export * from './protection'
 export * from './system'
 
-export interface RequestLocation {
-  country: string
-  region: string
-  city: string
-  timezone: string
-}
-
 export function detectRequestLocation() {
-  return request<ProxyLocationDetection>({
+  return request<RequestLocationDetection>({
     url: '/api/admin/settings/location/detect',
     method: 'POST',
     timeout: 25000,
@@ -28,6 +23,12 @@ export type AccountAffinity = 'relaxed' | 'preferred' | 'strict'
 
 export type RotationStrategy = 'smart' | 'quota_reset_priority' | 'round_robin' | 'sticky'
 
+export interface ResetWindowWeights {
+  fiveHour: number
+  weekly: number
+  monthly: number
+}
+
 export interface SmartSchedulingConfig {
   loadWeight: number
   quotaWeight: number
@@ -35,12 +36,15 @@ export interface SmartSchedulingConfig {
   latencyWeight: number
   resetWeight: number
   queueWeight: number
+  resetWindowWeights: ResetWindowWeights
 }
 
 export interface RuntimeSettings {
   configRevision: number
   smartScheduling: SmartSchedulingConfig
   smartSchedulingDefaults: SmartSchedulingConfig
+  quotaResetWindowWeights: ResetWindowWeights
+  quotaResetWindowWeightsDefaults: ResetWindowWeights
   providerRequestProfiles: ProviderRequestProfiles
   openaiClientProfile: ClientProfileSelection | null
   xaiClientProfile: XaiClientProfileSelection | null
@@ -58,7 +62,10 @@ export interface RuntimeSettings {
   openaiSessionAffinityTtlHours: number
   maxWaitingPerKey: number
   maxWaitingPerAccount: number
-  concurrencyWaitTimeoutSeconds: number
+  keyQueueTimeoutSeconds: number
+  accountQueueTimeoutSeconds: number
+  switchAccountOnQueueFailure: boolean
+  maxRetryAfterSeconds: number
   responsesMaxDecompressedBodyBytes: number
   rotationStrategy: RotationStrategy
   minCodexDesktopVersion: string | null
@@ -66,16 +73,11 @@ export interface RuntimeSettings {
   usageRetentionDays: number
   opsEventRetentionDays: number
   auditRetentionDays: number
-  accountAutoFreezeEnabled: boolean
-  accountAutoFreezeThreshold: number
-  accountAutoFreezeWindowSeconds: number
-  accountAutoFreezeDurationSeconds: number
-  accountAutoFreezeProbeEnabled: boolean
-  accountAutoFreezeProbeModel: string | null
-  accountAutoFreezeAdaptiveConcurrency: boolean
+  accountErrorProtection: AccountErrorProtection
   accountWarmupEnabled: boolean
-  accountWarmupScheduleTime: string
+  accountWarmupCron: string
   accountWarmupModel: string | null
+  resetCreditOnLowWeeklyQuota: boolean
   resetCreditLeadMinutes: number
   resetCreditMaxWeeklyRemainingPercent: number | null
   updatedAt: string
@@ -124,7 +126,7 @@ export function getSettings(options: RequestOptions = {}) {
   })
 }
 
-type UpdateSettingsParam = Omit<RuntimeSettings, 'updatedAt' | 'updatedAtDisplay' | 'smartSchedulingDefaults' | 'openaiClientProfile' | 'xaiClientProfile' | 'providerRequestProfiles'> & {
+type UpdateSettingsParam = Omit<RuntimeSettings, 'updatedAt' | 'updatedAtDisplay' | 'smartSchedulingDefaults' | 'quotaResetWindowWeightsDefaults' | 'openaiClientProfile' | 'xaiClientProfile' | 'providerRequestProfiles'> & {
   providerRequestProfiles: ProviderRequestProfileUpdates
 }
 

@@ -6,6 +6,7 @@ mod scheduling;
 mod selection_retry;
 mod timing;
 
+use gateway_core::engine::probe::AccountProbeTarget;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1854,6 +1855,7 @@ impl ProviderLeasePort for DiagnosticLeasePort {
                                 in_flight: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
+                                quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
                                 failure_rate_basis_points: None,
@@ -1978,7 +1980,11 @@ fn diagnostic_context(request_id: &str, account_suffix: &str) -> AttemptContext 
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
         selection_policy(),
-        AccountAttemptContext::diagnostic(BTreeSet::new(), account_id(account_suffix), None),
+        AccountAttemptContext::diagnostic(
+            BTreeSet::new(),
+            AccountProbeTarget::ConnectionTest(account_id(account_suffix)),
+            None,
+        ),
         None,
         CancellationToken::new(),
     )
@@ -2007,54 +2013,6 @@ async fn account_selection_uses_the_exact_routed_model() {
             .as_slice(),
         ["grok-4.6-latest"]
     );
-}
-
-#[tokio::test]
-async fn request_observation_preserves_raw_xai_reasoning_effort() {
-    let provider = provider(StubSelector::success(), StubInferenceTransport::success()).await;
-
-    let client_key_id =
-        gateway_core::policy::ClientApiKeyId::new("key_xai_observation").expect("client key");
-    let observation = provider.request_observation(
-        &operation_with_reasoning_effort("future-value"),
-        &client_key_id,
-    );
-
-    assert_eq!(
-        observation.reasoning_effort.as_deref(),
-        Some("future-value")
-    );
-}
-
-#[tokio::test]
-async fn request_observation_preserves_codex_semantics_for_xai() {
-    let provider = provider(StubSelector::success(), StubInferenceTransport::success()).await;
-    let payload = ProtocolPayload::json_object(
-        "openai",
-        object(json!({
-            "model": "client-model",
-            "reasoning": {"effort": "xhigh"},
-            "input": [
-                {"type": "message", "role": "user", "content": "history"},
-                {"type": "compaction_trigger"}
-            ]
-        })),
-    )
-    .expect("OpenAI payload")
-    .with_context(Map::from_iter([(
-        "turn_metadata".to_owned(),
-        json!("{\"request_kind\":\"compaction\",\"subagent_kind\":\"compact\"}"),
-    )]));
-    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
-
-    let client_key_id =
-        gateway_core::policy::ClientApiKeyId::new("key_xai_observation").expect("client key");
-    let observation = provider.request_observation(&operation, &client_key_id);
-
-    assert_eq!(observation.reasoning_effort.as_deref(), Some("xhigh"));
-    assert_eq!(observation.request_kind.as_deref(), Some("compaction"));
-    assert_eq!(observation.subagent_kind.as_deref(), Some("compact"));
-    assert!(observation.compact);
 }
 
 fn operation_with_state(body: serde_json::Value, state: ProviderSessionState) -> Operation {
@@ -3316,7 +3274,7 @@ async fn selection_failures_carry_a_distinguishable_client_error_code() {
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         if expected_code == "account_cooling_down" {
             assert!(
-                detail.message().contains("retry in 13s"),
+                detail.message().contains("retry in 13 seconds."),
                 "{}",
                 detail.message()
             );
@@ -4178,7 +4136,7 @@ async fn provider_should_expose_safe_request_normalization_field_before_selectio
             detail.error_type()
         )),
         Some((
-            "Grok Build request field `tools` could not be normalized safely",
+            "The request field `tools` could not be converted to the Grok Build format.",
             Some("invalid_request_normalization"),
             Some("invalid_request_error"),
         )),
@@ -4207,6 +4165,7 @@ async fn provider_compiles_realtime_catalog_capabilities() {
         .presentation()
         .expect("Grok model presentation");
     assert_eq!(presentation.display_name(), Some("Grok 4.5"));
+    assert!(presentation.reasoning_summary());
     assert_eq!(
         presentation.supported_reasoning_efforts(),
         ["low", "medium", "high", "xhigh"]

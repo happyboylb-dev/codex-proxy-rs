@@ -488,12 +488,16 @@ pub struct ResponsesSseFailure {
     pub message: String,
     /// 上游错误码
     pub upstream_code: Option<String>,
+    /// 上游显式 message，保留缺失与空串的区别
+    pub upstream_message: Option<String>,
     /// 上游显式错误类型；不从业务码推导
     pub upstream_type: Option<String>,
     /// 上游显式状态码；不从业务码或错误类型推导
     pub explicit_status_code: Option<u16>,
     /// 上游显式重试间隔，或从官方限流消息中解析出的重试间隔
     pub retry_after_seconds: Option<u64>,
+    /// 上游 `x-retry-metadata: NO_MORE_RETRY`，与重试间隔独立
+    pub no_more_retry: bool,
     /// 当前错误事件自身携带的请求 ID；不是连接 opening ID
     pub(crate) request_id: Option<String>,
     /// 上游错误事件的原始 JSON data；只应在明确的失败审计边界读取
@@ -510,6 +514,7 @@ impl fmt::Debug for ResponsesSseFailure {
             .field("has_upstream_type", &self.upstream_type.is_some())
             .field("explicit_status_code", &self.explicit_status_code)
             .field("retry_after_seconds", &self.retry_after_seconds)
+            .field("no_more_retry", &self.no_more_retry)
             .finish()
     }
 }
@@ -522,11 +527,14 @@ impl ResponsesSseFailure {
     pub(crate) fn from_raw_event(event: &str, raw_body: &str, value: &Value) -> Self {
         Self {
             event: event.to_string(),
-            message: failure_message(value).unwrap_or_else(|| "Codex upstream SSE failed".into()),
+            message: failure_message(value)
+                .unwrap_or_else(|| "The upstream response stream failed.".into()),
             upstream_code: failure_code(value),
+            upstream_message: failure_message(value),
             upstream_type: failure_type(value),
             explicit_status_code: failure_explicit_status_code(value),
             retry_after_seconds: events::retry_after_seconds_from_value(value),
+            no_more_retry: events::upstream_no_more_retry(value),
             request_id:
                 crate::transport::diagnostics::CodexUpstreamDiagnostics::error_event_request_id(
                     value,
@@ -760,19 +768,15 @@ impl CodexResponsesRequest {
     }
 
     /// 提取 Codex 请求类型、子代理类型、推理预设与压缩语义
-    pub fn semantics(&self) -> CodexRequestSemantics {
-        let mut semantics = codex_responses_request_semantics_with_turn_metadata(
+    pub fn semantics(
+        &self,
+        previous_reasoning_effort_override: Option<&str>,
+    ) -> CodexRequestSemantics {
+        codex_responses_request_semantics_with_turn_metadata(
             self.body(),
             self.turn_metadata.as_deref(),
-        );
-        // 官方 generate=false 只准备连接与上下文，不是模型推理
-        // 预热分类参与用量筛选，不能仅凭客户端的 request_kind 提示排除真实推理
-        if !self.generate() {
-            semantics.request_kind = Some("prewarm".to_owned());
-        } else if semantics.request_kind.as_deref() == Some("prewarm") {
-            semantics.request_kind = None;
-        }
-        semantics
+            previous_reasoning_effort_override,
+        )
     }
 
     /// 返回请求语义与 child transport 隔离所用的子代理区分值
@@ -782,7 +786,7 @@ impl CodexResponsesRequest {
     /// 它不拆分根会话的账号首选项；
     /// `thread_spawn` 仍用它派生独立 WebSocket/continuation transport identity
     pub fn subagent_kind(&self) -> Option<String> {
-        self.semantics()
+        self.semantics(None)
             .subagent_kind
             .filter(|value| !value.trim().is_empty())
             .or_else(|| {
