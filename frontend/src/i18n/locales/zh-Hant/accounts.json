@@ -57,8 +57,12 @@
       "resetTime": "重置時間",
       "localTokens": "本地累計總 Token",
       "totalTokensFor": "{windowLabelDisplay}總 Token",
-      "usageRateHelp": "最近使用額度的當前已用比例",
+      "usageRateHelp": "5小時和7天額度的當前使用比例",
       "usageRate": "使用率",
+      "usageRateWindows": {
+        "fiveHour": "5h",
+        "sevenDay": "7d"
+      },
       "moreGroups": "另有 {count} 個額度組，可展開賬號查看",
       "windows": {
         "fiveHour": "5小時額度",
@@ -83,6 +87,14 @@
       "loadingModels": "加載模型中",
       "modelPlaceholder": "選擇上游模型",
       "noModels": "上游沒有返回模型",
+      "requestContent": "請求內容",
+      "requestContentPlaceholder": "輸入發送給上游模型的內容",
+      "copyResponse": "複製響應內容",
+      "responseCopied": "響應內容已複製",
+      "batchResults": "批量測試結果",
+      "batchProgress": "已完成 {completed}/{total}",
+      "batchTestSelected": "開始批量測試",
+      "batchRetry": "重新批量測試",
       "completedAt": "完成時間",
       "events": {
         "title": "事件軌跡",
@@ -205,7 +217,9 @@
       "exportSelected": "導出 ({count})",
       "importTasks": "導入任務",
       "importAccount": "導入賬號",
-      "editSelected": "編輯 ({count})"
+      "editSelected": "編輯 ({count})",
+      "testSelected": "測試連線 ({count})",
+      "refreshAccounts": "重新整理帳號列表"
     },
     "modelAccess": {
       "reserve": "保留",
@@ -249,7 +263,12 @@
       "quotaLimited": "額度受限",
       "waitingForQuota": "等待額度恢復",
       "pending": "待處理",
-      "disabledError": "已停用 / 錯誤"
+      "disabledError": "已停用 / 錯誤",
+      "quotaAndConcurrency": "配額與並發",
+      "fiveHourRemainingQuota": "5h配額餘量",
+      "sevenDayRemainingQuota": "7D配額餘量",
+      "totalConcurrency": "總並發",
+      "activeAccountsOnly": "僅統計已啟用帳號 ({count})"
     },
     "proxy": {
       "keepCurrent": "保持當前",
@@ -629,7 +648,9 @@
       "credentialsHaveExpired": "憑據已過期",
       "invalidCredentials": "憑據無效",
       "accountUnavailable": "賬號不可用或已被封禁",
-      "count": "賬號數"
+      "count": "賬號數",
+      "resetRemaining": "重置剩餘時間",
+      "recentStats": "近{minutes}分鐘統計"
     },
     "page": {
       "description": "維護賬號池，查看可用性、配額與使用狀態",

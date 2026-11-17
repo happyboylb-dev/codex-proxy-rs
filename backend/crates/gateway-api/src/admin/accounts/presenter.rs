@@ -124,6 +124,7 @@ pub(super) fn account_view(
         weight: account.weight.get(),
         model_access: account.model_access,
         outbound_proxy_id: account.outbound_proxy_id,
+        outbound_proxy_name: account.outbound_proxy_name,
         outbound_proxy_endpoint: account
             .outbound_proxy
             .as_ref()
@@ -325,6 +326,7 @@ pub(crate) fn quota_window_view(
         local_usage: local_usage
             .as_ref()
             .map(|value| quota_local_usage(value, time)),
+        reset_at: reset_at.map(|value| time.rfc3339(&value)),
         reset_at_display: reset_at.map_or_else(|| "—".to_owned(), |value| time.datetime(&value)),
     }
 }

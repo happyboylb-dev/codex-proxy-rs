@@ -61,8 +61,8 @@ pub async fn connect_and_migrate(
     };
     migration_pool.close().await;
     if let Err(error) = result {
-        tracing::error!(target: "gateway_startup", elapsed_seconds = started.elapsed().as_secs_f64(),
-            "数据库迁移失败");
+        tracing::error!(target: "gateway_startup", elapsed_seconds = started.elapsed().as_secs_f64(), error = %error,
+            "数据库迁移失败: {error}");
         return Err(postgres_unavailable("apply PostgreSQL migrations", error));
     }
     tracing::info!(target: "gateway_startup", elapsed_seconds = started.elapsed().as_secs_f64(),

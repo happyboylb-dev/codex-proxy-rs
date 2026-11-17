@@ -57,8 +57,12 @@
       "resetTime": "Reset time",
       "localTokens": "Locally accumulated tokens",
       "totalTokensFor": "Total tokens for {windowLabelDisplay}",
-      "usageRateHelp": "Current usage percentage for the most recently used quota",
+      "usageRateHelp": "Current usage percentages for the 5h and 7d quotas",
       "usageRate": "Usage rate",
+      "usageRateWindows": {
+        "fiveHour": "5h",
+        "sevenDay": "7d"
+      },
       "moreGroups": "{count} more quota groups, expand the account to view them",
       "windows": {
         "fiveHour": "5h limit",
@@ -83,6 +87,14 @@
       "loadingModels": "Loading models",
       "modelPlaceholder": "Select an upstream model",
       "noModels": "The upstream service returned no models",
+      "requestContent": "Request content",
+      "requestContentPlaceholder": "Enter the content to send to the upstream model",
+      "copyResponse": "Copy response content",
+      "responseCopied": "Response content copied",
+      "batchResults": "Batch test results",
+      "batchProgress": "{completed}/{total} completed",
+      "batchTestSelected": "Start batch test",
+      "batchRetry": "Run batch test again",
       "completedAt": "Completed",
       "events": {
         "title": "Event timeline",
@@ -205,7 +217,9 @@
       "exportSelected": "Export ({count})",
       "importTasks": "Import tasks",
       "importAccount": "Import",
-      "editSelected": "Edit ({count})"
+      "editSelected": "Edit ({count})",
+      "testSelected": "Test connection ({count})",
+      "refreshAccounts": "Refresh accounts"
     },
     "modelAccess": {
       "reserve": "Reserve",
@@ -249,7 +263,12 @@
       "quotaLimited": "Quota limited",
       "waitingForQuota": "Waiting for quota reset",
       "pending": "Pending",
-      "disabledError": "Disabled / error"
+      "disabledError": "Disabled / error",
+      "quotaAndConcurrency": "Quota & Concurrency",
+      "fiveHourRemainingQuota": "5h Quota Remaining",
+      "sevenDayRemainingQuota": "7D Quota Remaining",
+      "totalConcurrency": "Total Concurrency",
+      "activeAccountsOnly": "Enabled accounts only ({count})"
     },
     "proxy": {
       "keepCurrent": "Keep current",
@@ -629,7 +648,9 @@
       "credentialsHaveExpired": "Credentials have expired",
       "invalidCredentials": "Invalid credentials",
       "accountUnavailable": "Account is unavailable or has been banned",
-      "count": "Accounts"
+      "count": "Accounts",
+      "resetRemaining": "Reset remaining",
+      "recentStats": "Last {minutes}m Stats"
     },
     "page": {
       "description": "Manage the account pool and monitor availability, quota, and usage",

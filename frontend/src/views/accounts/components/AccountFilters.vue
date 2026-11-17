@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { AccountGroupRef } from '@/api'
 
-import { ZButton, ZIconButton, ZInput, ZMenuItem, ZPopover, ZSelect } from '@codex-proxy/ui'
-import { Download, ListTodo, MoreHorizontal, Pencil, Search, Trash2, Upload } from '@lucide/vue'
+import { ZButton, ZIconButton, ZInput, ZInputNumber, ZMenuItem, ZPopover, ZSelect } from '@codex-proxy/ui'
+import { Download, ListTodo, MoreHorizontal, Pencil, RotateCcw, Search, Sparkles, Trash2, Upload, Wifi } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -10,10 +10,12 @@ import ProviderFilter from '@/components/ProviderFilter.vue'
 import { accountStatusFilterOptions } from '../constants'
 
 const props = defineProps<{
+  loading?: boolean
   hasImportTasks: boolean
   activeImportCount: number
   selectedCount: number
   batchDeleting: boolean
+  batchTesting: boolean
   exportingAccounts: boolean
   exportDisabledReason: string
   groups: AccountGroupRef[]
@@ -21,11 +23,14 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  refresh: []
   deleteSelected: []
   exportSelected: []
   importTasks: []
   create: []
   editSelected: []
+  testSelected: []
+  diagnosticSelected: []
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -34,38 +39,33 @@ const search = defineModel<string>('search', { required: true })
 const status = defineModel<string>('status', { required: true })
 const provider = defineModel<string>('provider', { required: true })
 const group = defineModel<string>('group', { required: true })
+const recentMinutes = defineModel<number>('recentMinutes', { default: 3 })
 const groupOptions = computed(() => [
   {
     label: t('accounts.filters.allGroups'),
-    value: '',
+    value: 'all',
   },
   {
-    label: t('accounts.filters.ungroupedAccounts'),
+    label: t('accounts.filters.ungrouped'),
     value: 'ungrouped',
   },
   ...props.groups.map(group => ({
-    label: group.enabled
-      ? group.name
-      : t('accounts.filters.disabled', { name: group.name }),
+    label: group.name,
     value: group.id,
   })),
 ])
 </script>
 
 <template>
-  <div
-    class="flex w-full flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-center"
-    role="group"
-    :aria-label="t('accounts.filters.label')"
-  >
+  <div class="flex flex-col gap-3">
     <div
-      class="grid w-full min-w-0 grid-cols-2 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_7.75rem] xl:flex xl:w-auto xl:flex-none xl:flex-wrap xl:gap-3"
+      class="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:flex xl:flex-wrap xl:items-center"
     >
       <ZInput
         v-model="search"
-        :aria-label="t('accounts.filters.searchLabel')"
-        :placeholder="t('accounts.filters.searchLabel')"
-        class="col-span-2 min-w-0 sm:col-span-3 xl:w-80 xl:flex-none"
+        :placeholder="t('accounts.filters.searchPlaceholder')"
+        clearable
+        class="col-span-2 w-full sm:col-span-1 xl:w-56 xl:shrink-0"
       >
         <template #prefix>
           <Search class="size-4.5 text-z-text-tertiary" />
@@ -75,22 +75,47 @@ const groupOptions = computed(() => [
       <ZSelect
         v-model="status"
         :options="accountStatusFilterOptions"
-        :aria-label="t('accounts.filters.statusLabel')"
-        class="w-full min-w-0 xl:w-40 xl:shrink-0"
+        class="col-span-1 w-full xl:w-36 xl:shrink-0"
       />
 
       <ZSelect
         v-model="group"
         :options="groupOptions"
-        :disabled="groupsLoading"
-        :aria-label="t('accounts.filters.groupLabel')"
-        class="w-full min-w-0 xl:w-40 xl:shrink-0"
+        :loading="groupsLoading"
+        class="col-span-1 w-full xl:w-36 xl:shrink-0"
       />
 
       <ProviderFilter
         v-model="provider"
         class="col-span-2 w-full sm:col-span-1 xl:w-auto xl:shrink-0"
       />
+
+      <div class="flex items-center gap-1.5 text-cp-xs text-cp-text-secondary shrink-0">
+        <span class="whitespace-nowrap">{{ t('accounts.recentStats.filterLabel') }}</span>
+        <ZInputNumber
+          v-model="recentMinutes"
+          :min="1"
+          :max="1440"
+          :aria-label="t('accounts.recentStats.filterLabel')"
+          class="w-20! font-mono"
+        />
+        <span class="whitespace-nowrap">{{ t('accounts.recentStats.minuteUnit') }}</span>
+      </div>
+
+      <ZIconButton
+        size="default"
+        :aria-label="t('accounts.filters.refreshAccounts')"
+        :title="t('accounts.filters.refreshAccounts')"
+        :loading="loading"
+        :disabled="loading"
+        class="shrink-0"
+        @click="emit('refresh')"
+      >
+        <template #loading>
+          <RotateCcw class="size-4.5 animate-spin motion-reduce:animate-none" />
+        </template>
+        <RotateCcw class="size-4.5" />
+      </ZIconButton>
     </div>
 
     <div
@@ -109,12 +134,28 @@ const groupOptions = computed(() => [
         </template>
 
         <template #default="{ close }">
-          <div class="w-32 p-1.5">
+          <div class="w-36 p-1.5">
             <ZMenuItem @click="(close(), emit('editSelected'))">
               <template #icon>
                 <Pencil class="size-3.5 text-z-text-quaternary" />
               </template>
               {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
+            </ZMenuItem>
+            <ZMenuItem @click="(close(), emit('diagnosticSelected'))">
+              <template #icon>
+                <Sparkles class="size-3.5 text-purple-600 dark:text-purple-400" />
+              </template>
+              {{ t('accounts.diagnostic.diagnosticSelected', { count: selectedCount }) }}
+            </ZMenuItem>
+            <ZMenuItem
+              :loading="batchTesting"
+              :disabled="batchTesting"
+              @click="(close(), emit('testSelected'))"
+            >
+              <template #icon>
+                <Wifi class="size-3.5 text-cp-text-quaternary" />
+              </template>
+              {{ t('accounts.filters.testSelected', { count: selectedCount }) }}
             </ZMenuItem>
             <ZMenuItem
               :loading="exportingAccounts"

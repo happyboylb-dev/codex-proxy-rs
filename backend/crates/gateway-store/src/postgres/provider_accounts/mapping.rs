@@ -14,6 +14,7 @@ pub(crate) fn admin_account_record(
         quota_settings: summary.quota_settings,
         auto_use_quota_credits: summary.auto_use_quota_credits,
         outbound_proxy_id: summary.outbound_proxy_id,
+        outbound_proxy_name: summary.outbound_proxy_name,
         outbound_proxy_enabled: summary.outbound_proxy_enabled,
         outbound_proxy: summary.outbound_proxy,
         id: summary.id,

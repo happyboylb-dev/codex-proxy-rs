@@ -232,7 +232,9 @@ async fn connect(
         plugins.clone(),
         plugins,
         usage_data,
-    );
+    )
+    .with_account_checks(Arc::new(postgres::PgAccountCheckStore::new(pool.clone())))
+    .with_codex_diagnostic(Arc::new(postgres::PgCodexDiagnosticStore::new(pool.clone())));
 
     let execution_repository = Arc::new(postgres::PgExecutionStore::new(pool.clone()));
     let (execution, execution_writer) =

@@ -16,6 +16,7 @@ pub mod lifecycle;
 pub mod live;
 pub mod metering;
 pub mod middleware;
+pub mod modeltrace;
 pub mod operation;
 pub mod policy;
 pub mod provider_ports;

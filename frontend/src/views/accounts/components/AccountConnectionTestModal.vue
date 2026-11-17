@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import type { useAccountConnectionTest } from '../composables/useAccountConnectionTest'
+import type { ConnectionTestResultSnapshot, useAccountConnectionTest } from '../composables/useAccountConnectionTest'
 
-import { ZButton, ZDialog, ZIconButton, ZSelect } from '@codex-proxy/ui'
+import { ZButton, ZDialog, ZIconButton, ZSelect, ZTextarea } from '@codex-proxy/ui'
 
-import { RefreshCw } from '@lucide/vue'
+import { Check, Copy, RefreshCw, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
+import { useCopyText } from '@/composables/useCopyText'
 import AccountStatusBadge from './account-status-badge/index.vue'
 import AccountIdentityCell from './AccountIdentityCell.vue'
 
@@ -12,6 +13,7 @@ defineProps<{
   account: ConnectionTest['testingAccount']['value']
   status: ConnectionTest['connectionTestStatus']['value']
   model: string
+  content: string
   logs: ConnectionTest['connectionTestLogs']['value']
   error: string
   startedAt: string
@@ -21,11 +23,17 @@ defineProps<{
   refreshingModels: boolean
   modelOptions: ConnectionTest['connectionTestModelOptions']['value']
   statusView: ConnectionTest['connectionTestStatusView']['value']
+  inputText: string
+  batchAccounts: ConnectionTest['connectionTestBatchAccounts']['value']
+  batchActiveAccountId: string
+  batchResults: Record<string, ConnectionTestResultSnapshot>
+  batchRunning: boolean
 }>()
 
 const emit = defineEmits<{
   test: []
   refreshModels: []
+  selectBatchAccount: [accountId: string]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -34,6 +42,21 @@ type ConnectionTest = ReturnType<typeof useAccountConnectionTest>
 
 const open = defineModel<boolean>({ default: false })
 const selectedModel = defineModel<string>('selectedModel', { required: true })
+const inputText = defineModel<string>('inputText', { required: true })
+const copyText = useCopyText()
+
+function copyResponse(value: string) {
+  void copyText(value, {
+    successText: t('accounts.connectionTest.responseCopied'),
+    emptyErrorText: t('accounts.connectionTest.emptyResponse'),
+  })
+}
+
+function formatDuration(durationMs: number | null | undefined) {
+  return durationMs !== null && durationMs !== undefined
+    ? `${(durationMs / 1000).toFixed(2)} s`
+    : '-'
+}
 
 function connectionLogClass(tone: string) {
   if (tone === 'success')
@@ -52,7 +75,7 @@ function connectionLogClass(tone: string) {
     :title="t('accounts.connectionTest.title')"
     :description="t('accounts.connectionTest.description')"
     type="info"
-    width="48rem"
+    width="64rem"
   >
     <div v-if="account" class="flex flex-col gap-4">
       <section
@@ -101,6 +124,22 @@ function connectionLogClass(tone: string) {
             :placeholder="loadingModels ? t('accounts.connectionTest.loadingModels') : t('accounts.connectionTest.modelPlaceholder')"
             :empty-text="t('accounts.connectionTest.noModels')"
           />
+          <div class="mt-3 grid gap-1.5">
+            <span class="text-cp-sm font-heavy text-cp-text-quaternary">
+              {{ t('accounts.connectionTest.requestContent') }}
+            </span>
+            <ZTextarea
+              v-model="inputText"
+              :aria-label="t('accounts.connectionTest.requestContent')"
+              :placeholder="t('accounts.connectionTest.requestContentPlaceholder')"
+              :disabled="status === 'running' || batchRunning"
+              :rows="3"
+              resize="none"
+              maxlength="16384"
+              spellcheck="false"
+              class="font-mono"
+            />
+          </div>
         </div>
       </section>
 
@@ -123,10 +162,9 @@ function connectionLogClass(tone: string) {
             <p
               class="mt-1.5 mb-0 text-z leading-normal font-emphasis text-z-text-secondary"
             >
-              {{ statusView.description }}
+              {{ model || '-' }}
             </p>
           </div>
-        </div>
 
         <div class="mt-4 grid gap-3 sm:grid-cols-3">
           <div class="rounded-lg bg-z-bg-container px-3 py-2.5">
@@ -194,7 +232,7 @@ function connectionLogClass(tone: string) {
                       v-if="item.tone === 'danger'"
                       class="mt-0 mb-2 text-z-xs font-heavy text-z-text-quaternary"
                     >
-                      {{ t('accounts.connectionTest.diagnostics') }}
+                      {{ item.text }}
                     </p>
                     <pre
                       class="m-0 whitespace-pre-wrap wrap-break-word font-mono text-z-xs leading-[1.6] font-emphasis text-z-text"
@@ -205,8 +243,8 @@ function connectionLogClass(tone: string) {
               </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
 
     <template #footer>
@@ -215,11 +253,13 @@ function connectionLogClass(tone: string) {
       </ZButton>
       <ZButton
         type="primary"
-        :loading="status === 'running'"
-        :disabled="!account || loadingModels || refreshingModels || !selectedModel"
+        :loading="status === 'running' || batchRunning"
+        :disabled="!account || loadingModels || refreshingModels || !selectedModel || batchRunning"
         @click="emit('test')"
       >
-        {{ logs.length > 0 || error ? t('accounts.connectionTest.retry') : t('accounts.connectionTest.start') }}
+        {{ batchAccounts.length > 0
+          ? (Object.keys(batchResults).length > 0 ? t('accounts.connectionTest.batchRetry') : t('accounts.connectionTest.batchTestSelected'))
+          : (logs.length > 0 || error ? t('accounts.connectionTest.retry') : t('accounts.connectionTest.start')) }}
       </ZButton>
     </template>
   </ZDialog>

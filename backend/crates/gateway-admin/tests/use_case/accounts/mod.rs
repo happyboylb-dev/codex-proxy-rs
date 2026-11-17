@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::{StreamExt as _, future::BoxFuture};
 use gateway_core::{
     account::{
@@ -3434,6 +3434,7 @@ pub(super) fn account_record(kind: &str) -> AccountRecord {
         quota_settings: Default::default(),
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
+        outbound_proxy_name: None,
         outbound_proxy_enabled: true,
         notes: None,
         model_access: Default::default(),

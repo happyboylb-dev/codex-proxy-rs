@@ -11,6 +11,7 @@ mod lifecycle;
 mod live;
 mod metering;
 mod middleware;
+mod modeltrace;
 mod operation;
 mod policy;
 mod provider_ports;

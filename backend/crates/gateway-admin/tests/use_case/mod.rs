@@ -6,6 +6,7 @@ mod auth;
 mod auth_key;
 mod backup;
 mod client_keys;
+mod codex_diagnostic;
 mod credentials;
 mod freeze_recovery;
 mod import_tasks;
@@ -969,6 +970,98 @@ impl SettingsStore for UnavailableStore {
         _: &MutationContext,
     ) -> AdminStoreResult<AdminApiKeyMutation> {
         Err(unavailable("admin API key"))
+    }
+}
+
+#[async_trait]
+impl gateway_admin::ports::store::AccountCheckStore for UnavailableStore {
+    async fn list_account_check_plans(
+        &self,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::account_checks::AccountCheckPlan>> {
+        Ok(Vec::new())
+    }
+    async fn load_account_check_plan(
+        &self,
+        _: &str,
+    ) -> AdminStoreResult<Option<gateway_admin::model::account_checks::AccountCheckPlan>> {
+        Ok(None)
+    }
+    async fn create_account_check_plan(
+        &self,
+        _: gateway_admin::model::account_checks::NewAccountCheckPlan,
+        _: Option<DateTime<Utc>>,
+    ) -> AdminStoreResult<gateway_admin::model::account_checks::AccountCheckPlan> {
+        Err(unavailable("account checks"))
+    }
+    async fn update_account_check_plan(
+        &self,
+        _: &str,
+        _: gateway_admin::model::account_checks::UpdateAccountCheckPlan,
+        _: Option<DateTime<Utc>>,
+    ) -> AdminStoreResult<gateway_admin::model::account_checks::AccountCheckPlan> {
+        Err(unavailable("account checks"))
+    }
+    async fn delete_account_check_plan(&self, _: &str) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn list_due_account_check_plans(
+        &self,
+        _: DateTime<Utc>,
+        _: u32,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::account_checks::AccountCheckPlan>> {
+        Ok(Vec::new())
+    }
+    async fn complete_account_check(
+        &self,
+        _: &str,
+        _: DateTime<Utc>,
+        _: gateway_admin::model::account_checks::AccountCheckResult,
+    ) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn list_account_check_results(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::account_checks::AccountCheckResult>> {
+        Ok(Vec::new())
+    }
+}
+
+#[async_trait]
+impl gateway_admin::ports::store::CodexDiagnosticStore for UnavailableStore {
+    async fn get_codex_diagnostic_schedule_state(
+        &self,
+    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState> {
+        Ok(gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState::default())
+    }
+    async fn update_codex_diagnostic_schedule_config(
+        &self,
+        config: gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleConfig,
+    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState> {
+        Ok(gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState {
+            config,
+            ..Default::default()
+        })
+    }
+    async fn report_codex_diagnostic_schedule(
+        &self,
+        summary: Option<gateway_admin::model::codex_diagnostic::CodexDiagnosticRunSummary>,
+        _: Vec<gateway_admin::model::codex_diagnostic::CodexDiagnosticAccountRecord>,
+    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState> {
+        Ok(gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState {
+            summary,
+            ..Default::default()
+        })
+    }
+    async fn record_codex_diagnostic_switch_logs(
+        &self,
+        _: Vec<gateway_admin::model::codex_diagnostic::CodexDiagnosticSwitchLog>,
+    ) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn clear_codex_diagnostic_switch_logs(&self) -> AdminStoreResult<()> {
+        Ok(())
     }
 }
 

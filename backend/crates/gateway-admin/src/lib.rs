@@ -25,6 +25,10 @@ pub use use_case::key_usage::KeyUsageService;
 pub use use_case::peer_link::{PeerLinkError, PeerLinkService};
 
 pub use use_case::{
+    account_checks::AccountCheckService,
+    codex_diagnostic::{
+        CodexDiagnosticService, DefaultCodexDiagnosticService, SUPPORTED_DIAGNOSTIC_MODELS,
+    },
     account_groups::AccountGroupService,
     accounts::AccountsService,
     auth::AuthService,
@@ -209,6 +213,8 @@ pub struct AdminServices {
     peer_link: Arc<dyn PeerLinkService>,
     accounts: Arc<dyn AccountsService>,
     account_groups: Arc<dyn AccountGroupService>,
+    account_checks: Arc<dyn AccountCheckService>,
+    codex_diagnostic: Arc<dyn CodexDiagnosticService>,
     client_keys: Arc<dyn ClientKeyService>,
     client_distribution: Arc<dyn ClientDistributionService>,
     observability: Arc<dyn ObservabilityService>,
@@ -275,6 +281,16 @@ impl AdminServices {
     #[must_use]
     pub fn account_groups(&self) -> &dyn AccountGroupService {
         self.account_groups.as_ref()
+    }
+
+    #[must_use]
+    pub fn account_checks(&self) -> &dyn AccountCheckService {
+        self.account_checks.as_ref()
+    }
+
+    #[must_use]
+    pub fn codex_diagnostic(&self) -> &dyn CodexDiagnosticService {
+        self.codex_diagnostic.as_ref()
     }
 
     #[must_use]

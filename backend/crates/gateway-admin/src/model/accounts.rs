@@ -53,6 +53,7 @@ pub enum AccountSortField {
     Usage,
     LastUsedAt,
     ExpiresAt,
+    CreatedAt,
 }
 
 /// 账号列表排序方向
@@ -134,6 +135,7 @@ pub struct AccountRecord {
     pub weight: AccountWeight,
     pub model_access: gateway_core::account::AccountModelAccess,
     pub outbound_proxy_id: Option<String>,
+    pub outbound_proxy_name: Option<String>,
     pub outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub outbound_proxy_enabled: bool,
     pub credential_state: CredentialState,
@@ -343,4 +345,27 @@ pub struct AccountConcurrencyPage {
     pub entries: Vec<AccountConcurrencyEntry>,
     pub total: u64,
     pub observed_at: DateTime<Utc>,
+}
+
+/// 单个账号在指定时间窗口内的实时聚合用量与健康事实
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRecentStatsRecord {
+    pub account_id: String,
+    pub request_count: u64,
+    pub error_count: u64,
+    pub total_tokens: u64,
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub avg_first_token_ms: Option<u64>,
+}
+
+/// 面向前端展示的近 X 分钟账号聚合统计
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountRecentStatsView {
+    pub account_id: String,
+    pub request_count: u64,
+    pub error_count: u64,
+    pub total_tokens: u64,
+    pub avg_first_token_ms: Option<u64>,
+    pub cache_rate: f64,
 }

@@ -2,8 +2,10 @@
 
 use std::num::{NonZeroU16, NonZeroU64};
 
+pub mod account_checks;
 pub mod account_groups;
 pub mod accounts;
+pub mod codex_diagnostic;
 pub mod analytics;
 pub mod audit;
 pub mod auth;

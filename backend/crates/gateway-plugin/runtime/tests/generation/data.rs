@@ -36,6 +36,7 @@ fn account() -> AccountRecord {
         quota_settings: Default::default(),
         auto_use_quota_credits: false,
         outbound_proxy_id: None,
+        outbound_proxy_name: None,
         outbound_proxy_enabled: true,
         id: "acct_facts".into(),
         provider_kind: ProviderKind::new("openai").unwrap(),

@@ -1,6 +1,6 @@
 import type { Account, AccountErrorReason, AccountQuotaWindow, AccountStatus, AccountUsage } from '@/api'
 import { defineTableColumns } from '@codex-proxy/ui'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/utils/providers'
 
@@ -24,6 +24,8 @@ const quotaGroupOrder = new Map([
   ['other', 2],
 ])
 
+export const currentRecentMinutes = ref(3)
+
 export const accountColumns = computed(() => (defineTableColumns<Account>([
   { key: 'expander', kind: 'expander', hideable: false },
   { key: 'selection', kind: 'selection', hideable: false },
@@ -46,11 +48,24 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
       : null),
   },
   {
+    key: 'outboundProxyName',
+    label: t('accounts.fields.proxy'),
+    kind: 'custom',
+    size: 'lg',
+  },
+  {
     key: 'status',
     label: t('common.fields.status'),
     kind: 'status',
+    size: 'lg',
     align: 'center',
     sortable: true,
+  },
+  {
+    key: 'diagnostic',
+    label: t('accounts.diagnostic.columnLabel'),
+    kind: 'custom',
+    size: 'lg',
   },
   {
     key: 'planType',
@@ -74,6 +89,18 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     sortable: true,
   },
   {
+    key: 'resetRemaining',
+    label: t('accounts.fields.resetRemaining'),
+    kind: 'custom',
+    size: 'lg',
+  },
+  {
+    key: 'recentStats',
+    label: t('accounts.recentStats.columnLabel', { minutes: currentRecentMinutes.value }),
+    kind: 'custom',
+    size: 'xl',
+  },
+  {
     key: 'groups',
     label: t('accounts.fields.accountGrouping'),
     kind: 'status',
@@ -85,6 +112,14 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     kind: 'datetime',
     size: 'md',
     sortable: true,
+    emptyText: '',
+  },
+  {
+    key: 'addedAtDisplay',
+    label: t('common.fields.createdAt'),
+    kind: 'datetime',
+    size: 'md',
+    sortable: 'createdAt',
     emptyText: '',
   },
   {

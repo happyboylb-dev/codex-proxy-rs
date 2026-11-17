@@ -26,6 +26,7 @@ export interface AccountQuotaWindow {
   usedPercentDisplay: string
   limitReached: boolean
   localUsage?: unknown
+  resetAt?: string | null
   resetAtDisplay: string
 }
 
@@ -132,6 +133,7 @@ export interface AccountModelAccess {
 export interface Account {
   capabilities: AccountCapabilities
   outboundProxyId: string | null
+  outboundProxyName: string | null
   outboundProxyEndpoint: string | null
   id: string
   name: string
@@ -806,6 +808,28 @@ export interface AccountConcurrencyPage {
 export function getAccountConcurrency(data: AccountConcurrencyParams, options: RequestOptions = {}) {
   return request<AccountConcurrencyPage>({
     url: '/api/admin/accounts/concurrency',
+    method: 'GET',
+    params: data,
+    ...options,
+  })
+}
+
+export interface AccountRecentStats {
+  errorCount: number
+  requestCount: number
+  totalTokens: number
+  avgFirstTokenMs: number | null
+  cacheRate: number
+}
+
+export interface AccountRecentStatsResponse {
+  minutes: number
+  stats: Record<string, AccountRecentStats>
+}
+
+export function getAccountRecentStats(data: { minutes?: number }, options: RequestOptions = {}) {
+  return request<AccountRecentStatsResponse>({
+    url: '/api/admin/accounts/recent-stats',
     method: 'GET',
     params: data,
     ...options,

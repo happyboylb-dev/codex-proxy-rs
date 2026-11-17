@@ -24,6 +24,7 @@ const emit = defineEmits<{
   delete: [account: Account]
   recover: [accountId: string]
   test: [account: Account]
+  diagnostic: [account: Account]
   refresh: [accountId: string]
   reauthorize: [account: Account]
   downloadModelCatalog: [account: Account]

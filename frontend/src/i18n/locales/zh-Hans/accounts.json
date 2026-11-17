@@ -57,8 +57,12 @@
       "resetTime": "重置时间",
       "localTokens": "本地累计总 Token",
       "totalTokensFor": "{windowLabelDisplay}总 Token",
-      "usageRateHelp": "最近使用额度的当前已用比例",
+      "usageRateHelp": "5小时和7天额度的当前使用比例",
       "usageRate": "使用率",
+      "usageRateWindows": {
+        "fiveHour": "5h",
+        "sevenDay": "7d"
+      },
       "moreGroups": "另有 {count} 个额度组，可展开账号查看",
       "windows": {
         "fiveHour": "5小时额度",
@@ -83,6 +87,14 @@
       "loadingModels": "加载模型中",
       "modelPlaceholder": "选择上游模型",
       "noModels": "上游没有返回模型",
+      "requestContent": "请求内容",
+      "requestContentPlaceholder": "输入发送给上游模型的内容",
+      "copyResponse": "复制响应内容",
+      "responseCopied": "响应内容已复制",
+      "batchResults": "批量测试结果",
+      "batchProgress": "已完成 {completed}/{total}",
+      "batchTestSelected": "开始批量测试",
+      "batchRetry": "重新批量测试",
       "completedAt": "完成时间",
       "events": {
         "title": "事件轨迹",
@@ -205,7 +217,9 @@
       "exportSelected": "导出 ({count})",
       "importTasks": "导入任务",
       "importAccount": "导入账号",
-      "editSelected": "编辑 ({count})"
+      "editSelected": "编辑 ({count})",
+      "testSelected": "测试连接 ({count})",
+      "refreshAccounts": "刷新账号列表"
     },
     "modelAccess": {
       "reserve": "保留",
@@ -249,7 +263,12 @@
       "quotaLimited": "额度受限",
       "waitingForQuota": "等待额度恢复",
       "pending": "待处理",
-      "disabledError": "已停用 / 错误"
+      "disabledError": "已停用 / 错误",
+      "quotaAndConcurrency": "配额与并发",
+      "fiveHourRemainingQuota": "5h配额余量",
+      "sevenDayRemainingQuota": "7D配额余量",
+      "totalConcurrency": "总并发",
+      "activeAccountsOnly": "仅统计已启用账号 ({count})"
     },
     "proxy": {
       "keepCurrent": "保持当前",
@@ -629,7 +648,9 @@
       "credentialsHaveExpired": "凭据已过期",
       "invalidCredentials": "凭据无效",
       "accountUnavailable": "账号不可用或已被封禁",
-      "count": "账号数"
+      "count": "账号数",
+      "resetRemaining": "重置剩余时间",
+      "recentStats": "近{minutes}分钟统计"
     },
     "page": {
       "description": "维护账号池，查看可用性、配额与使用状态",
