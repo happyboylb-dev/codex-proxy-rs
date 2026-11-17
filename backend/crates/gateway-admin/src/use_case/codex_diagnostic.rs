@@ -368,6 +368,8 @@ impl DefaultCodexDiagnosticService {
 
             // 执行批量更新将账号分组流转至目标组
             let update_command = BatchUpdateAccounts {
+                quota_settings: None,
+                auto_use_quota_credits: None,
                 account_ids: vec![record.account_id.clone()],
                 enabled: None,
                 concurrency_limit: None,

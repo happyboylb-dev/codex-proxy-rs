@@ -29,6 +29,7 @@ export interface AccountQuotaWindow {
   usedPercentDisplay: string
   limitReached: boolean
   localUsage?: unknown
+  resetAt?: string | null
   resetAtDisplay: string
 }
 
@@ -150,6 +151,7 @@ export interface Account {
   upstream: AccountUpstream | null
   capabilities: AccountCapabilities
   outboundProxyId: string | null
+  outboundProxyName: string | null
   outboundProxyEndpoint: string | null
   id: string
   name: string
@@ -186,7 +188,23 @@ export interface Account {
   updatedAtDisplay: string
   quota: AccountQuota
   usage: AccountUsage
+  retainedCostUsd: string | null
+  retainedCostUsdDisplay: string
+  subscription: AccountSubscriptionSummary | null
+  resetCredits: AccountResetCreditsSummary | null
   groups: AccountGroupRef[]
+}
+
+export interface AccountSubscriptionSummary {
+  expiresAt: string
+  expiresAtDisplay: string
+  daysRemaining: number
+}
+
+export interface AccountResetCreditsSummary {
+  availableCount: number
+  expiresAt: string | null
+  expiresAtDisplay: string | null
 }
 
 export interface AccountUpstream {

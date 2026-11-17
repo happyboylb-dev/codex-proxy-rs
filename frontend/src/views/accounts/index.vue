@@ -189,6 +189,7 @@ const {
   concurrencyLimit: batchConcurrencyLimit,
   weight: batchWeight,
   modelAccess: batchModelAccess,
+  editedFields: batchEditedFields,
   catalogAccountId: batchCatalogAccountId,
   editingCount: batchEditingCount,
   proxyMode: batchProxyMode,
@@ -210,6 +211,7 @@ const {
   configurationReady,
   showEditModal,
   editingAccount,
+  name: editingName,
   notes: editingNotes,
   schedulingEnabled,
   concurrencyLimit: editingConcurrencyLimit,
@@ -593,6 +595,7 @@ async function handleManualRefresh() {
       v-model="showEditModal"
       v-model:api-key="editingApiKey"
       v-model:oauth-transport="editingOAuthTransport"
+      v-model:name="editingName"
       v-model:notes="editingNotes"
       v-model:enabled="schedulingEnabled"
       v-model:concurrency-limit="editingConcurrencyLimit"
@@ -621,6 +624,7 @@ async function handleManualRefresh() {
       v-model:selected-group-ids="batchGroupIds"
       :catalog-account-id="batchCatalogAccountId"
       :selected-count="batchEditingCount"
+      :edited-fields="batchEditedFields"
       :groups="groups"
       :groups-loading="groupsLoading"
       :saving="savingBatchEdit"

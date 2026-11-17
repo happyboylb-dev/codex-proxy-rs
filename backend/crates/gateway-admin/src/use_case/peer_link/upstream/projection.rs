@@ -16,6 +16,7 @@ use gateway_protocol::peer::{PeerComponentStatus, PeerLink};
 
 use super::{PeerInfoService, quota, snapshot};
 
+#[expect(dead_code, reason = "保留互联并发上限投影端口供账号列表复用")]
 pub(crate) fn account_capacity(
     account: &crate::model::accounts::AccountRecord,
     mut capacity: crate::model::accounts::AccountCapacity,

@@ -1,6 +1,5 @@
 //! 账号管理路由与 HTTP handler 编排
 
-use gateway_core::engine::probe::AccountProbeTarget;
 
 use crate::auth::SessionState;
 
@@ -663,10 +662,7 @@ where
     let stream = state
         .admin_services()
         .accounts()
-        .test_connection(
-            AccountProbeTarget::ConnectionTest(account_id),
-            upstream_model,
-        )
+        .test_connection_with_input(account_id, upstream_model, input_text)
         .await
         .map_err(map_service_error)?
         .map(move |event| {

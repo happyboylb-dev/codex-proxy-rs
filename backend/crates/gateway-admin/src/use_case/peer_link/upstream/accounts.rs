@@ -52,6 +52,7 @@ pub(crate) async fn read_quota(
     provider.quota(request).await
 }
 
+#[expect(dead_code, reason = "保留批量互联额度读取端口供后续批量投影复用")]
 pub(crate) async fn read_quotas(
     peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
     provider: &dyn ProviderAdmin,

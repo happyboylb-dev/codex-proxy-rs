@@ -1,8 +1,12 @@
 //! 管理服务与后台任务的启动组装，窄端口供服务器和 CLI 复用
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
-use gateway_core::{engine::probe::AccountProbe, runtime::SnapshotControl};
+use gateway_core::{
+    engine::probe::AccountProbe,
+    runtime::SnapshotControl,
+    task::{WorkerContribution, WorkerId, WorkerKind, WorkerLeaseRequest, WorkerRegistration, WorkerRunnable, WorkerSchedule},
+};
 
 use crate::{
     AccountsService, AdminBundle, AdminConfig, AdminRuntimePorts, AdminServices, ClientConfig,
@@ -15,6 +19,7 @@ use crate::{
     },
     public_service, reset_credit_worker, use_case,
     use_case::{
+        account_checks::DefaultAccountCheckService,
         account_groups::DefaultAccountGroupService,
         accounts::DefaultAccountsService,
         auth::{AuthService, DefaultAuthService},
@@ -163,6 +168,19 @@ async fn initialize_inner(
     public_services.register_settings(&settings)?;
     public_services.register_accounts(&accounts)?;
     public_services.register_usage_data(&usage_data)?;
+    let account_checks = Arc::new(DefaultAccountCheckService::new(
+        store.account_checks(),
+        accounts.clone(),
+        store.accounts(),
+    ));
+    let codex_diagnostic = Arc::new(
+        use_case::codex_diagnostic::DefaultCodexDiagnosticService::new(
+            store.codex_diagnostic(),
+            accounts.clone(),
+            store.accounts(),
+            store.account_groups(),
+        ),
+    );
     let services = AdminServices {
         peer_link: Arc::new(use_case::peer_link::DefaultPeerLinkService::new(
             store.client_keys(),
@@ -202,6 +220,8 @@ async fn initialize_inner(
             store.account_runtime(),
             snapshot.clone(),
         )),
+        account_checks,
+        codex_diagnostic: codex_diagnostic.clone(),
         client_keys: Arc::new(DefaultClientKeyService::new(
             store.client_keys(),
             snapshot.clone(),
@@ -232,7 +252,7 @@ async fn initialize_inner(
             runtime: store.account_runtime(),
             settings: store.settings(),
         });
-    let worker_contributions = vec![
+    let mut worker_contributions = vec![
         backup_task.into_worker()?,
         import_task.into_worker()?,
         freeze_recovery.into_worker()?,
@@ -243,6 +263,30 @@ async fn initialize_inner(
         }
         .into_worker()?,
     ];
+    let id = WorkerId::try_new(WorkerKind::ScheduledAccountCheck, "admin")
+        .map_err(|_| AdminError::internal("账号检测 Worker ID 不合法"))?;
+    let schedule = WorkerSchedule::try_new(
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+        Duration::from_secs(90),
+        Duration::from_secs(30),
+    )
+    .map_err(|_| AdminError::internal("账号检测 Worker 调度配置不合法"))?;
+    let lease = WorkerLeaseRequest::try_new(id.clone(), schedule.leader_lease_ttl())
+        .map_err(|_| AdminError::internal("账号检测 Worker 租约配置不合法"))?;
+    let registration = WorkerRegistration::try_new(
+        id,
+        WorkerRunnable::Scheduled {
+            schedule,
+            lease: Some(lease),
+            task: Box::new(use_case::codex_diagnostic::CodexDiagnosticScheduleTask {
+                service: codex_diagnostic,
+            }),
+        },
+    )
+    .map_err(|_| AdminError::internal("账号检测 Worker 注册失败"))?;
+    worker_contributions.push(WorkerContribution::Registration(registration));
     Ok(AdminBundle {
         services,
         worker_contributions,
@@ -307,7 +351,7 @@ pub fn initialize_accounts(
     providers: ProviderAdminRegistry,
     snapshot: Arc<dyn SnapshotControl>,
     probe: Arc<dyn AccountProbe>,
-    upstream_info: Option<Arc<dyn ports::peer::PeerUpstreamService>>,
+    _upstream_info: Option<Arc<dyn ports::peer::PeerUpstreamService>>,
 ) -> Arc<dyn AccountsService> {
     Arc::new(DefaultAccountsService::new(
         accounts,
@@ -317,7 +361,6 @@ pub fn initialize_accounts(
         providers,
         snapshot,
         probe,
-        upstream_info,
     ))
 }
 

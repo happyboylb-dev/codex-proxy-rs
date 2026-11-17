@@ -213,6 +213,7 @@ export function useAccountOnboarding(options: {
     showCreateModal,
     reauthorizingAccount,
     creatingAccount: creatingAccountAction.loading,
+    authorizingOAuth: authorization.busy,
     authorization: authorization.view,
     authorizationCallback: authorization.callback,
     createForm,

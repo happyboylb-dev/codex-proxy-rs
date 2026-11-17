@@ -494,6 +494,7 @@ impl DefaultAccountsService {
             .map_err(|error| map_store_error(error, "account retained cost"))?
             .remove(&stored.account.id);
         Ok(AccountDirectoryItem {
+            protection_rules: stored.protection_rules.clone(),
             capacity: stored.capacity,
             capabilities: provider
                 .account_capabilities(account_id, &stored.account.authentication_kind),
@@ -682,6 +683,7 @@ impl AccountsService for DefaultAccountsService {
                         .and_then(|(window, _)| window.local_usage.clone())
                 });
                 Ok(AccountDirectoryItem {
+                    protection_rules: item.protection_rules.clone(),
                     capacity: crate::model::accounts::AccountCapacity {
                         used_slots: in_flight
                             .as_ref()
@@ -835,12 +837,15 @@ impl AccountsService for DefaultAccountsService {
                     BatchUpdateAccounts {
                         account_ids: vec![account_id.to_string()],
                         enabled: Some(true),
+                        quota_settings: None,
+                        auto_use_quota_credits: None,
                         concurrency_limit: None,
                         weight: None,
                         model_access: None,
                         group_ids: None,
                         outbound_proxy: None,
                     },
+                    BTreeMap::new(),
                     context,
                 )
                 .await
@@ -891,16 +896,27 @@ impl AccountsService for DefaultAccountsService {
         let (_, provider) = self.provider_for_account(&account_id).await?;
         let result = self
             .accounts
-            .lower_concurrency_limit(&account_id, limit, context)
+            .update_account(
+                UpdateAccount {
+                    account_id: account_id.to_string(),
+                    name: None,
+                    notes: None,
+                    enabled: true,
+                    concurrency_limit: Some(limit),
+                    weight: crate::model::accounts::AccountWeight::default(),
+                    model_access: None,
+                    group_ids: Vec::new(),
+                    outbound_proxy: None,
+                },
+                context,
+            )
             .await
             .map_err(|error| map_store_error(error, "provider account"))?;
-        if let Some(result) = &result {
-            provider
-                .account_facts_changed(std::slice::from_ref(&account_id))
-                .await;
-            publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        }
-        Ok(result)
+        provider
+            .account_facts_changed(std::slice::from_ref(&account_id))
+            .await;
+        publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
+        Ok(Some(result))
     }
 
     async fn batch_update(
@@ -934,7 +950,7 @@ impl AccountsService for DefaultAccountsService {
         let enabled = command.enabled;
         let result = self
             .accounts
-            .batch_update_accounts(command, context)
+            .batch_update_accounts(command, BTreeMap::new(), context)
             .await
             .map_err(|error| map_store_error(error, "provider accounts"))?;
         for (provider, provider_ids) in providers.values() {
@@ -1241,7 +1257,7 @@ impl AccountsService for DefaultAccountsService {
             let result = probe
                 .probe(
                     AccountProbeRequest {
-                        account_id,
+                        target: gateway_core::engine::probe::AccountProbeTarget::ConnectionTest(account_id),
                         provider_kind: account.provider_kind,
                         upstream_model,
                         operation,
@@ -1272,6 +1288,7 @@ impl AccountsService for DefaultAccountsService {
                     vec![AccountConnectionTestEvent::Failed {
                         source: error.source(),
                         gateway_error_code: error.kind(),
+                        proxy_hint: error.proxy_hint(),
                         send_state: error.send_state(),
                         message,
                         provider_error_code: error.client_error_code().map(ToOwned::to_owned),
@@ -1307,6 +1324,8 @@ fn empty_quota() -> ProviderQuota {
         windows: Vec::new(),
         limit_reached: false,
         provider_data: None,
+        paused_windows: Vec::new(),
+        upstream: None,
     }
 }
 

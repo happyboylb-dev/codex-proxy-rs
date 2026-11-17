@@ -521,6 +521,78 @@ impl AccountStore for PgAdminAccountStore {
         .await
     }
 
+    async fn load_recent_stats(
+        &self,
+        since: DateTime<Utc>,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::accounts::AccountRecentStatsRecord>> {
+        use sqlx::Row;
+        self.query_budget
+            .run(
+                &self.pool,
+                "load recent account stats",
+                |mut connection| async move {
+                    let rows = sqlx::query(
+                        r#"
+                        SELECT
+                          mr.provider_account_ref AS account_id,
+                          count(*)::bigint AS request_count,
+                          count(*) filter (where mr.outcome in ('failed', 'incomplete') or (mr.client_status_code >= 400 and mr.client_status_code is not null) or (mr.upstream_status_code >= 400 and mr.upstream_status_code is not null))::bigint AS error_count,
+                          coalesce(sum(coalesce(mr.total_tokens, coalesce(mr.input_tokens, 0) + coalesce(mr.output_tokens, 0))), 0)::bigint AS total_tokens,
+                          coalesce(sum(mr.input_tokens), 0)::bigint AS input_tokens,
+                          coalesce(sum(mr.cached_input_tokens), 0)::bigint AS cached_input_tokens,
+                          round(avg((mr.request_observation_json #>> '{timings,local,firstTokenMs}')::bigint) filter (where (mr.request_observation_json #>> '{timings,local,firstTokenMs}') is not null and (mr.request_observation_json #>> '{timings,local,firstTokenMs}')::bigint > 0))::bigint AS avg_first_token_ms
+                        FROM model_requests mr
+                        WHERE mr.provider_account_ref IS NOT NULL
+                          AND mr.started_at >= $1
+                        GROUP BY mr.provider_account_ref
+                        "#,
+                    )
+                    .bind(since)
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(|error| postgres_unavailable("load recent account stats", error))?;
+
+                    let mut records = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        let account_id: String = row
+                            .try_get("account_id")
+                            .map_err(|error| postgres_unavailable("read recent account id", error))?;
+                        let request_count: i64 = row
+                            .try_get("request_count")
+                            .map_err(|error| postgres_unavailable("read recent request count", error))?;
+                        let error_count: i64 = row
+                            .try_get("error_count")
+                            .map_err(|error| postgres_unavailable("read recent error count", error))?;
+                        let total_tokens: i64 = row
+                            .try_get("total_tokens")
+                            .map_err(|error| postgres_unavailable("read recent total tokens", error))?;
+                        let input_tokens: i64 = row
+                            .try_get("input_tokens")
+                            .map_err(|error| postgres_unavailable("read recent input tokens", error))?;
+                        let cached_input_tokens: i64 = row
+                            .try_get("cached_input_tokens")
+                            .map_err(|error| postgres_unavailable("read recent cached input tokens", error))?;
+                        let avg_first_token_ms: Option<i64> = row
+                            .try_get("avg_first_token_ms")
+                            .map_err(|error| postgres_unavailable("read recent avg first token ms", error))?;
+
+                        records.push(gateway_admin::model::accounts::AccountRecentStatsRecord {
+                            account_id,
+                            request_count: request_count.max(0) as u64,
+                            error_count: error_count.max(0) as u64,
+                            total_tokens: total_tokens.max(0) as u64,
+                            input_tokens: input_tokens.max(0) as u64,
+                            cached_input_tokens: cached_input_tokens.max(0) as u64,
+                            avg_first_token_ms: avg_first_token_ms.map(|v| v.max(0) as u64),
+                        });
+                    }
+                    Ok(records)
+                },
+            )
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))
+    }
+
     async fn load_quota_forecast_history(
         &self,
         window: &AccountUsageWindowQuery,

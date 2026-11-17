@@ -3,9 +3,8 @@ import type { ConnectionTestResultSnapshot, useAccountConnectionTest } from '../
 
 import { ZButton, ZDialog, ZIconButton, ZSelect, ZTextarea } from '@codex-proxy/ui'
 
-import { Check, Copy, RefreshCw, X } from '@lucide/vue'
+import { RefreshCw } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import { useCopyText } from '@/composables/useCopyText'
 import AccountStatusBadge from './account-status-badge/index.vue'
 import AccountIdentityCell from './AccountIdentityCell.vue'
 
@@ -43,21 +42,6 @@ type ConnectionTest = ReturnType<typeof useAccountConnectionTest>
 const open = defineModel<boolean>({ default: false })
 const selectedModel = defineModel<string>('selectedModel', { required: true })
 const inputText = defineModel<string>('inputText', { required: true })
-const copyText = useCopyText()
-
-function copyResponse(value: string) {
-  void copyText(value, {
-    successText: t('accounts.connectionTest.responseCopied'),
-    emptyErrorText: t('accounts.connectionTest.emptyResponse'),
-  })
-}
-
-function formatDuration(durationMs: number | null | undefined) {
-  return durationMs !== null && durationMs !== undefined
-    ? `${(durationMs / 1000).toFixed(2)} s`
-    : '-'
-}
-
 function connectionLogClass(tone: string) {
   if (tone === 'success')
     return 'text-z-success-text'
@@ -165,6 +149,7 @@ function connectionLogClass(tone: string) {
               {{ model || '-' }}
             </p>
           </div>
+        </div>
 
         <div class="mt-4 grid gap-3 sm:grid-cols-3">
           <div class="rounded-lg bg-z-bg-container px-3 py-2.5">
@@ -243,8 +228,8 @@ function connectionLogClass(tone: string) {
               </div>
             </div>
           </div>
-        </section>
-      </div>
+        </div>
+      </section>
     </div>
 
     <template #footer>

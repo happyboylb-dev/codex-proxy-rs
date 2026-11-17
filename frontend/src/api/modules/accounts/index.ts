@@ -90,6 +90,9 @@ export {
   setAccountResetCreditAutomation,
 } from './reset-credits'
 
+export { getAccountRecentStats } from './recent-stats'
+export type { AccountRecentStats, AccountRecentStatsResponse } from './recent-stats'
+
 export type {
   AccountResetCredit,
   AccountResetCreditAutomation,
@@ -109,7 +112,9 @@ export type {
   AccountQuotaBucketSettings,
   AccountQuotaCredits,
   AccountQuotaWindow,
+  AccountResetCreditsSummary,
   AccountRefreshResponse,
+  AccountSubscriptionSummary,
   AccountStatus,
   AccountUpstream,
   AccountUsage,

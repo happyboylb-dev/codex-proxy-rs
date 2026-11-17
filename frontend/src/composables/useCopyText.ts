@@ -6,6 +6,7 @@ import { notification as ZNotification } from '@/utils/notification'
 interface CopyTextOptions {
   successText?: string
   notifyWhenEmpty?: boolean
+  emptyErrorText?: string
 }
 
 export function useCopyText() {
@@ -16,7 +17,7 @@ export function useCopyText() {
     if (!value) {
       if (options.notifyWhenEmpty) {
         ZNotification.error({
-          message: t('common.errors.nothingToCopy'),
+          message: options.emptyErrorText ?? t('common.errors.nothingToCopy'),
         })
       }
       return

@@ -70,6 +70,7 @@ mod handlers;
 mod import_tasks;
 mod presenter;
 mod upstream_info;
+mod recent_stats;
 mod wire;
 
 pub use credentials::*;

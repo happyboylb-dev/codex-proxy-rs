@@ -24,7 +24,7 @@ use crate::model::{
     },
     accounts::{
         AccountListQuery, AccountPage, AccountPageItem, AccountRuntimeSnapshot,
-        AccountUpdateResult, AccountUsage, AccountRecentStatsRecord, AccountUsageWindowQuery, AccountUsageWindowResult,
+        AccountUpdateResult, AccountUsage, AccountUsageWindowQuery, AccountUsageWindowResult,
         AccountsUpdateResult, BatchUpdateAccounts, DeleteAccounts, UpdateAccount,
     },
     auth::{AdminAuditEvent, AuthSession},
@@ -192,6 +192,12 @@ pub trait AccountStore:
         &self,
         windows: &[AccountUsageWindowQuery],
     ) -> AdminStoreResult<Vec<AccountUsageWindowResult>>;
+
+    /// 查询指定起始时间以来各账号的实时聚合用量与健康统计
+    async fn load_recent_stats(
+        &self,
+        since: DateTime<Utc>,
+    ) -> AdminStoreResult<Vec<crate::model::accounts::AccountRecentStatsRecord>>;
 
     /// 按完成时间倒序读取一页保留的请求观测，不按本地计费结果筛选
     async fn quota_documents(
