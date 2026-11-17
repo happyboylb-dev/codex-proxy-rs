@@ -38,6 +38,7 @@ const {
   lastBatchSummary,
   switchLogs,
   clearSwitchLogs,
+  getRecord,
   saveRecords,
   setLastSummary,
   startSchedule,
@@ -81,6 +82,20 @@ let abortController: AbortController | null = null
 const cronNextRunPreview = computed(() => {
   return formatCronNextRun(scheduleCronExpression.value)
 })
+
+const persistedBatchRecords = computed(() => {
+  const ids = targetAccountIds.value.size > 0
+    ? Array.from(targetAccountIds.value)
+    : eligibleAccounts.value.map(account => account.id)
+  return ids
+    .map(id => getRecord(id))
+    .filter((record): record is AccountDiagnosticRecord => Boolean(record))
+    .sort((left, right) => new Date(right.checkedAt).getTime() - new Date(left.checkedAt).getTime())
+})
+
+const displayedBatchRecords = computed(() => currentBatchRecords.value.length > 0
+  ? currentBatchRecords.value
+  : persistedBatchRecords.value)
 
 const isScheduleCronValid = computed(() => {
   return isValidCron(scheduleCronExpression.value)
@@ -127,6 +142,8 @@ watch(() => open.value, async (isOpen) => {
     else {
       targetAccountIds.value = new Set(eligibleAccounts.value.map(a => a.id))
     }
+
+    currentBatchRecords.value = []
 
     await loadModels(false)
   }
@@ -815,43 +832,61 @@ function formatIso(isoStr?: string) {
       </div>
 
       <!-- 当前测试中或本次测试的实时账号明细 -->
-      <div v-if="currentBatchRecords.length > 0" class="flex flex-col gap-2">
+      <div v-if="displayedBatchRecords.length > 0" class="flex flex-col gap-2">
         <div class="flex items-center justify-between text-xs text-cp-text-secondary">
           <span class="font-medium">
-            {{ batchRunning ? '实时检测进度清单' : '本次检测账号明细' }} ({{ currentBatchRecords.length }} / {{ batchTotalCount || currentBatchRecords.length }})
+            {{ batchRunning ? '实时检测进度清单' : '本次检测账号明细' }} ({{ displayedBatchRecords.length }} / {{ batchTotalCount || displayedBatchRecords.length }})
           </span>
         </div>
         <div class="max-h-64 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50 text-xs">
           <div
-            v-for="rec in currentBatchRecords"
+            v-for="rec in displayedBatchRecords"
             :key="rec.accountId"
-            class="flex items-center justify-between px-3 py-2 hover:bg-cp-hover transition"
+            class="flex flex-col gap-2 px-3 py-2.5 hover:bg-cp-hover transition"
           >
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="font-medium text-cp-text-primary truncate">
-                {{ getAccountName(rec.accountId) }}
-              </span>
-              <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ rec.accountId }}</span>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-medium text-cp-text-primary truncate">
+                  {{ getAccountName(rec.accountId) }}
+                </span>
+                <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ rec.accountId }}</span>
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                <span
+                  class="rounded px-2 py-0.5 text-[10px] font-medium border"
+                  :class="statusBadgeClass(rec.verdict)"
+                >
+                  {{ t(`accounts.diagnostic.verdict.${rec.verdict}`) }}
+                </span>
+                <span class="font-mono text-[10px] text-cp-text-quaternary">
+                  {{ new Date(rec.checkedAt).toLocaleTimeString() }}
+                </span>
+              </div>
             </div>
-            <div class="flex items-center gap-2">
-              <span
-                class="rounded px-2 py-0.5 text-[10px] font-medium border"
-                :class="statusBadgeClass(rec.verdict)"
-              >
-                {{ t(`accounts.diagnostic.verdict.${rec.verdict}`) }}
-              </span>
-              <span class="font-mono text-[10px] text-cp-text-quaternary">
-                {{ new Date(rec.checkedAt).toLocaleTimeString() }}
-              </span>
+            <div v-for="item in rec.items" :key="`${rec.accountId}-${item.model}`" class="rounded border border-cp-border/60 bg-cp-surface-secondary/50 p-2 text-[11px]">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span class="font-mono font-semibold text-cp-text-primary">{{ item.model }}</span>
+                <span v-if="item.reason" class="text-cp-text-secondary">{{ item.reason }}</span>
+                <span v-if="item.http_status" class="font-mono text-cp-text-tertiary">HTTP {{ item.http_status }}</span>
+              </div>
+              <p v-if="item.error_message" class="mt-1 break-words text-rose-700 dark:text-rose-300">{{ item.error_message }}</p>
+              <details v-if="item.prompt || item.response" class="mt-1 text-cp-text-secondary">
+                <summary class="cursor-pointer select-none">查看请求与响应内容</summary>
+                <div class="mt-1 space-y-1">
+                  <pre v-if="item.prompt" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-cp-surface p-1.5 font-mono">{{ item.prompt }}</pre>
+                  <pre v-if="item.response" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-cp-surface p-1.5 font-mono">{{ item.response }}</pre>
+                  <span v-if="!item.response" class="text-cp-text-quaternary">无输出内容</span>
+                </div>
+              </details>
             </div>
           </div>
         </div>
       </div>
 
       <!-- 空状态 -->
-      <div v-else-if="!batchRunning && !lastBatchSummary" class="py-12 flex flex-col items-center justify-center text-center text-cp-text-tertiary">
+      <div v-else-if="!batchRunning" class="py-12 flex flex-col items-center justify-center text-center text-cp-text-tertiary">
         <Clock class="size-8 stroke-1 mb-2 text-cp-text-quaternary" />
-        <p class="text-xs">暂无正在运行或上次批次的检测结果</p>
+        <p class="text-xs">暂无可显示的检测结果</p>
         <p class="text-[11px] mt-1 text-cp-text-quaternary">可切换至“检测配置”勾选目标账号并开始检测</p>
       </div>
     </div>

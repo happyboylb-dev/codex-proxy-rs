@@ -38,6 +38,12 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     sortable: 'email',
   },
   {
+    key: 'name',
+    label: t('common.fields.name'),
+    kind: 'custom',
+    size: 'lg',
+  },
+  {
     key: 'provider',
     label: t('accounts.fields.platformType'),
     kind: 'meta',
@@ -75,8 +81,8 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     sortable: true,
   },
   {
-    key: 'subscription',
-    label: t('accounts.fields.subscriptionAndResetCredits'),
+    key: 'accountBenefits',
+    label: t('accounts.fields.accountBenefits'),
     kind: 'custom',
     width: 360,
     fixedWidth: true,

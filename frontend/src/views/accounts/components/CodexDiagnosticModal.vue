@@ -222,6 +222,12 @@ async function startDiagnostic() {
         }
         else {
           entry.status = 'failed'
+          entry.result = {
+            model: entry.model,
+            status: 'failed',
+            reason: 'missing_result',
+            error_message: '未获取到诊断结果',
+          }
           resultsItems.push({
             model: entry.model,
             status: 'failed',
@@ -236,6 +242,12 @@ async function startDiagnostic() {
           break
         }
         entry.status = 'failed'
+        entry.result = {
+          model: entry.model,
+          status: 'failed',
+          reason: 'request_error',
+          error_message: err?.message || '请求异常',
+        }
         resultsItems.push({
           model: entry.model,
           status: 'failed',
@@ -472,7 +484,7 @@ function statusBadgeClass(status: string) {
       </div>
 
       <!-- 结果明细列表 -->
-      <div class="max-h-[30rem] overflow-y-auto space-y-2 pr-1">
+      <div v-if="entries.length > 0" class="max-h-[30rem] overflow-y-auto space-y-2 pr-1">
         <div
           v-for="entry in entries"
           :key="entry.model"
@@ -580,6 +592,12 @@ function statusBadgeClass(status: string) {
             </div>
           </div>
         </div>
+      </div>
+
+      <div v-else class="flex flex-col items-center justify-center rounded-lg border border-dashed border-cp-border bg-cp-surface-secondary/40 px-4 py-12 text-center">
+        <Info class="mb-2 size-8 text-cp-text-quaternary" />
+        <p class="m-0 text-sm font-medium text-cp-text-secondary">暂无检测结果</p>
+        <p class="mt-1 text-xs text-cp-text-tertiary">请返回检测设置并选择模型后开始检测</p>
       </div>
     </div>
 

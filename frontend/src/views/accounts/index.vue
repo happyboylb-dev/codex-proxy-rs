@@ -281,10 +281,17 @@ async function handleManualRefresh() {
     loadRecentStats(),
   ])
 }
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value)
+    return ''
+  const [date, ...rest] = value.trim().split(/\s+/)
+  return rest.length > 0 ? `${date}\n${rest.join(' ')}` : date ?? ''
+}
 </script>
 
 <template>
-  <div class="flex min-h-0 w-full flex-col">
+  <div class="flex min-h-0 w-full flex-col xl:h-full xl:overflow-hidden">
     <ZPageHeader
       :title="t('navigation.accounts')"
       :description="t('accounts.page.description')"
@@ -301,7 +308,7 @@ async function handleManualRefresh() {
     />
 
     <ZCard
-      class="mt-4 flex flex-col xl:h-[calc(100dvh-250px)] xl:min-h-200"
+      class="mt-2 flex flex-col xl:h-[calc(100dvh-320px)] xl:min-h-125"
     >
       <template #header>
         <AccountFilters
@@ -343,7 +350,7 @@ async function handleManualRefresh() {
       <template #body>
         <div class="flex min-h-0 flex-col xl:h-full">
           <ZTable
-            class="h-150! min-h-150 flex-none [--cp-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1"
+            class="h-100! min-h-100 flex-none [--cp-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1"
             :columns="visibleColumns"
             :data="accounts"
             :loading="loading"
@@ -388,6 +395,12 @@ async function handleManualRefresh() {
               <AccountIdentityCell :account="row" show-notes />
             </template>
 
+            <template #name="{ row }">
+              <span class="block max-w-full truncate text-center" :title="row.name">
+                {{ row.name }}
+              </span>
+            </template>
+
             <template #provider="{ row }">
               <ProviderIconGroup
                 :provider="row.provider"
@@ -418,6 +431,7 @@ async function handleManualRefresh() {
                   :error-message="row.errorMessage"
                   :rate-limit-recovery-display="row.quota.rateLimitRecoveryDisplay"
                   :rate-limit-reason="row.quota.rateLimitReason"
+                  :protection-rules="row.quota.protectionRules"
                   :recovery-probe-required="row.quota.recoveryProbeRequired"
                   :next-refresh-at="row.nextRefreshAt"
                   :next-refresh-at-display="row.nextRefreshAtDisplay"
@@ -438,25 +452,17 @@ async function handleManualRefresh() {
               </div>
             </template>
 
-            <template #subscription="{ row }">
-              <div class="flex min-w-0 flex-col gap-0.5 text-cp-sm leading-tight">
-                <span class="truncate">
-                  {{ t('accounts.fields.resetCreditsSummary', {
-                    count: row.resetCredits?.availableCount ?? '—',
-                    expiresAt: row.resetCredits?.expiresAtDisplay || '—',
-                  }) }}
-                </span>
-                <span class="truncate">
-                  {{ t('accounts.fields.subscriptionSummary', {
-                    expiresAt: row.subscription?.expiresAtDisplay || '—',
-                    days: row.subscription?.daysRemaining ?? '—',
-                  }) }}
-                </span>
-                <span class="truncate">
-                  {{ t('accounts.fields.retainedCostSummary', {
-                    amount: row.retainedCostUsdDisplay || '—',
-                  }) }}
-                </span>
+            <template #accountBenefits="{ row }">
+              <div class="min-w-0 whitespace-pre-line text-center text-cp-sm leading-tight text-cp-text-secondary">
+                <div>
+                  {{ row.resetCredits ? t('accounts.fields.resetCards', { count: row.resetCredits.availableCount, expiresAt: row.resetCredits.expiresAtDisplay || t('common.values.unknown') }) : t('accounts.fields.resetCardsUnavailable') }}
+                </div>
+                <div>
+                  {{ row.subscription ? t('accounts.fields.subscriptionEndsIn', { expiresAt: row.subscription.expiresAtDisplay, days: row.subscription.daysRemaining }) : t('accounts.fields.subscriptionUnavailable') }}
+                </div>
+                <div>
+                  {{ t('accounts.fields.retainedCostSummary', { amount: row.retainedCostUsdDisplay || '—' }) }}
+                </div>
               </div>
             </template>
 
@@ -483,9 +489,23 @@ async function handleManualRefresh() {
             </template>
 
             <template #addedAtDisplay="{ row }">
-              <span class="whitespace-nowrap font-mono text-cp-sm text-cp-text-secondary" :title="row.addedAtDisplay">
-                {{ row.addedAtDisplay }}
-              </span>
+              <div
+                v-if="row.addedAtDisplay"
+                class="whitespace-pre-line! font-mono text-cp-sm tabular-nums text-cp-text-secondary leading-tight"
+                :title="row.addedAtDisplay"
+              >
+                {{ formatDateTime(row.addedAtDisplay) }}
+              </div>
+            </template>
+
+            <template #accessTokenExpiresAtDisplay="{ row }">
+              <div
+                v-if="row.accessTokenExpiresAtDisplay"
+                class="whitespace-pre-line! font-mono text-cp-sm tabular-nums text-cp-text-secondary leading-tight"
+                :title="row.accessTokenExpiresAtDisplay"
+              >
+                {{ formatDateTime(row.accessTokenExpiresAtDisplay) }}
+              </div>
             </template>
 
             <template #actions="{ row }">
