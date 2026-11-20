@@ -7,15 +7,15 @@ import type {
 } from '@/api'
 import { ZButton, ZDialog, ZInput, ZSelect } from '@codex-proxy/ui'
 import {
-  AlertCircle,
   ArrowRight,
   Clock,
   Play,
   RotateCcw,
   Save,
+  Square,
   Trash2,
 } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getAccountModels, refreshAccountModels, runCodexDiagnostic } from '@/api'
 import { useCodexDiagnosticStore } from '@/composables/useCodexDiagnosticStore'
@@ -31,6 +31,7 @@ const props = defineProps<{
 }>()
 
 const open = defineModel<boolean>({ default: false })
+const accountSelectionId = useId()
 
 const { t } = useI18n({ useScope: 'global' })
 const {
@@ -38,9 +39,9 @@ const {
   lastBatchSummary,
   switchLogs,
   clearSwitchLogs,
-  getRecord,
-  saveRecords,
+  reportBatchResult,
   setLastSummary,
+  getRecord,
   startSchedule,
   stopSchedule,
 } = useCodexDiagnosticStore()
@@ -79,23 +80,25 @@ const batchTotalCount = ref(0)
 const currentBatchRecords = ref<AccountDiagnosticRecord[]>([])
 let abortController: AbortController | null = null
 
-const cronNextRunPreview = computed(() => {
-  return formatCronNextRun(scheduleCronExpression.value)
-})
-
 const persistedBatchRecords = computed(() => {
-  const ids = targetAccountIds.value.size > 0
+  const targetIds = targetAccountIds.value.size > 0
     ? Array.from(targetAccountIds.value)
     : eligibleAccounts.value.map(account => account.id)
-  return ids
-    .map(id => getRecord(id))
+  return targetIds
+    .map(accountId => getRecord(accountId))
     .filter((record): record is AccountDiagnosticRecord => Boolean(record))
     .sort((left, right) => new Date(right.checkedAt).getTime() - new Date(left.checkedAt).getTime())
 })
 
-const displayedBatchRecords = computed(() => currentBatchRecords.value.length > 0
-  ? currentBatchRecords.value
-  : persistedBatchRecords.value)
+const displayBatchRecords = computed(() => {
+  return currentBatchRecords.value.length > 0
+    ? currentBatchRecords.value
+    : persistedBatchRecords.value
+})
+
+const cronNextRunPreview = computed(() => {
+  return formatCronNextRun(scheduleCronExpression.value)
+})
 
 const isScheduleCronValid = computed(() => {
   return isValidCron(scheduleCronExpression.value)
@@ -313,6 +316,23 @@ async function handleSaveScheduleConfig() {
   }
 }
 
+async function handleStopSchedule() {
+  if (savingSchedule.value)
+    return
+  savingSchedule.value = true
+  try {
+    await stopSchedule()
+    enableSchedule.value = false
+    ZNotification.success({ message: t('accounts.diagnostic.banner.stopSuccess') })
+  }
+  catch (err: any) {
+    ZNotification.error({ message: err?.message || '停止定时检测任务失败' })
+  }
+  finally {
+    savingSchedule.value = false
+  }
+}
+
 async function startBatchDiagnostic() {
   const accountList = eligibleAccounts.value.filter(a => targetAccountIds.value.has(a.id))
   if (accountList.length === 0 || selectedModels.value.length === 0)
@@ -364,7 +384,7 @@ async function startBatchDiagnostic() {
           break
         try {
           const resp = await runCodexDiagnostic(account.id, [model], abortController?.signal)
-          const diag = resp.items?.find(it => it.model === model)
+          const diag = resp?.items?.find(it => it.model === model)
           if (diag) {
             accountItems.push({
               model,
@@ -406,7 +426,7 @@ async function startBatchDiagnostic() {
       else if (accountItems.some(it => it.status === 'uncertain')) {
         verdict = 'uncertain'
       }
-      else if (accountItems.every(it => it.status === 'normal')) {
+      else if (accountItems.length > 0 && accountItems.every(it => it.status === 'normal')) {
         verdict = 'normal'
       }
       else {
@@ -430,7 +450,6 @@ async function startBatchDiagnostic() {
     await Promise.all(workerPromises)
 
     if (accumulatedRecords.length > 0) {
-      saveRecords(accumulatedRecords)
       const summary = {
         checked_at: new Date().toISOString(),
         total: accountList.length,
@@ -441,7 +460,7 @@ async function startBatchDiagnostic() {
         untested: Math.max(0, accountList.length - accumulatedRecords.length),
         degraded_account_ids: accumulatedRecords.filter(r => r.verdict === 'degraded').map(r => r.accountId),
       }
-      setLastSummary(summary)
+      await reportBatchResult(summary, accumulatedRecords)
     }
   }
   finally {
@@ -463,9 +482,63 @@ function clearBatchResults() {
   currentBatchRecords.value = []
 }
 
+function getAccount(accId: string | number) {
+  return props.accounts.find(a => String(a.id) === String(accId))
+}
+
+function getAccountLabel(accId: string | number, fallback?: string): string {
+  const found = getAccount(accId)
+  return found?.email?.trim() || found?.name?.trim() || fallback?.trim() || '—'
+}
+
 function getAccountName(accId: string | number): string {
-  const found = props.accounts.find(a => String(a.id) === String(accId))
-  return found?.name || `账号 #${accId}`
+  return getAccount(accId)?.name?.trim() || '—'
+}
+
+function getAccountNotes(accId: string | number): string {
+  return getAccount(accId)?.notes?.trim() || '—'
+}
+
+function getAccountTooltip(acc?: Account | null): string {
+  if (!acc)
+    return ''
+  const parts: string[] = []
+  const mainLabel = acc.email?.trim() || acc.name?.trim() || String(acc.id)
+  parts.push(mainLabel)
+
+  if (acc.name && acc.email && acc.name.trim() !== acc.email.trim()) {
+    parts.push(`名称: ${acc.name.trim()}`)
+  }
+  if (acc.notes?.trim()) {
+    parts.push(`备注: ${acc.notes.trim()}`)
+  }
+  if (parts.length > 1) {
+    return parts.join('\n')
+  }
+  return mainLabel
+}
+
+function getAccountTooltipById(accId: string | number): string {
+  return getAccountTooltip(getAccount(accId))
+}
+
+function getDiagnosticStatusLabel(status: DiagnosticItemDetail['status']): string {
+  const key = `accounts.diagnostic.status.${status}`
+  const translated = t(key)
+  return translated === key ? status : translated
+}
+
+function getDiagnosticResultText(item: DiagnosticItemDetail): string {
+  if (item.status === 'failed') {
+    return item.error_message || item.reason || '—'
+  }
+  if (item.predicted_model) {
+    const probability = typeof item.probability === 'number'
+      ? ` (${Math.round(item.probability * 100)}%)`
+      : ''
+    return `${t('accounts.diagnostic.batchModal.resultPrediction', { model: item.predicted_model })}${probability}`
+  }
+  return item.reason || item.error_message || '—'
 }
 
 function statusBadgeClass(status: string) {
@@ -475,9 +548,10 @@ function statusBadgeClass(status: string) {
     case 'degraded':
       return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
     case 'uncertain':
+    case 'failed':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     default:
-      return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
   }
 }
 
@@ -499,20 +573,20 @@ function formatIso(isoStr?: string) {
     width="58rem"
   >
     <!-- 顶部 Tab 切换 -->
-    <div class="mb-4 flex items-center justify-between border-b border-cp-border pb-3">
+    <div class="mb-4 flex items-center justify-between border-b border-z-border pb-3">
       <div class="flex items-center gap-1.5 text-xs">
         <button
           type="button"
-          class="rounded px-3 py-1 font-medium transition focus:outline-none"
-          :class="currentTab === 'setup' ? 'bg-cp-primary text-white' : 'text-cp-text-secondary hover:text-cp-text-primary'"
+          class="rounded px-3 py-1 font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="currentTab === 'setup' ? 'bg-z-primary text-z-text-light-solid' : 'text-z-text-secondary hover:bg-z-bg-text-hover hover:text-z-text'"
           @click="currentTab = 'setup'"
         >
           {{ t('accounts.diagnostic.batchModal.setup') }}
         </button>
         <button
           type="button"
-          class="rounded px-3 py-1 font-medium transition focus:outline-none"
-          :class="currentTab === 'results' ? 'bg-cp-primary text-white' : 'text-cp-text-secondary hover:text-cp-text-primary'"
+          class="rounded px-3 py-1 font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="currentTab === 'results' ? 'bg-z-primary text-z-text-light-solid' : 'text-z-text-secondary hover:bg-z-bg-text-hover hover:text-z-text'"
           @click="currentTab = 'results'"
         >
           {{ t('accounts.diagnostic.batchModal.results') }}
@@ -524,12 +598,12 @@ function formatIso(isoStr?: string) {
         </button>
         <button
           type="button"
-          class="rounded px-3 py-1 font-medium transition focus:outline-none"
-          :class="currentTab === 'switch_logs' ? 'bg-cp-primary text-white' : 'text-cp-text-secondary hover:text-cp-text-primary'"
+          class="rounded px-3 py-1 font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="currentTab === 'switch_logs' ? 'bg-z-primary text-z-text-light-solid' : 'text-z-text-secondary hover:bg-z-bg-text-hover hover:text-z-text'"
           @click="currentTab = 'switch_logs'"
         >
           {{ t('accounts.diagnostic.batchModal.switchLogs') }}
-          <span v-if="switchLogs.length > 0" class="ml-1 rounded-full bg-cp-primary-container px-1.5 py-0.2 text-[10px] text-cp-primary">
+          <span v-if="switchLogs.length > 0" class="ml-1 rounded-full bg-z-primary-container px-1.5 py-0.2 text-[10px] text-z-primary-on-container">
             {{ switchLogs.length }}
           </span>
         </button>
@@ -543,57 +617,59 @@ function formatIso(isoStr?: string) {
     <!-- 阶段 1: 配置与调度 -->
     <div v-if="currentTab === 'setup'" class="grid gap-6 md:grid-cols-[280px_minmax(0,1fr)]">
       <!-- 左侧设置侧边栏 -->
-      <div class="flex flex-col gap-4 rounded-lg border border-cp-border bg-cp-surface-secondary/40 p-3.5 text-xs">
-        <span class="font-semibold text-cp-text-primary">
+      <div class="flex flex-col gap-4 rounded-lg border border-z-border bg-z-fill-quaternary p-3.5 text-xs">
+        <span class="font-semibold text-z-text">
           {{ t('accounts.diagnostic.batchModal.settings') }}
         </span>
 
         <!-- 并发数 -->
-        <div class="flex flex-col gap-1.5">
-          <label class="text-cp-text-secondary font-medium">
+        <div class="flex flex-col gap-1.5" role="group" :aria-label="t('accounts.diagnostic.batchModal.concurrency')">
+          <span class="text-z-text-secondary font-medium">
             {{ t('accounts.diagnostic.batchModal.concurrency') }}
-          </label>
+          </span>
           <div class="grid grid-cols-6 gap-1">
             <button
               v-for="threads in concurrencyOptions"
               :key="threads"
               type="button"
-              class="rounded py-1 text-xs font-medium border transition focus:outline-none"
-              :class="concurrency === threads ? 'bg-cp-primary text-white border-cp-primary' : 'bg-cp-surface text-cp-text-primary border-cp-border hover:bg-cp-hover'"
+              class="rounded py-1 text-xs font-medium border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+              :class="concurrency === threads ? 'bg-z-primary text-z-text-light-solid border-z-primary' : 'bg-z-bg-container text-z-text border-z-border hover:bg-z-bg-text-hover'"
               @click="concurrency = threads"
             >
               {{ threads }}
             </button>
           </div>
-          <p class="text-[11px] text-cp-text-tertiary">
+          <p class="text-[11px] text-z-text-tertiary">
             {{ t('accounts.diagnostic.batchModal.concurrencyHint') }}
           </p>
         </div>
 
         <!-- 定时调度设置 -->
-        <div class="border-t border-cp-border/60 pt-3 flex flex-col gap-2">
+        <div class="border-t border-z-border-secondary pt-3 flex flex-col gap-2">
           <div class="flex items-center justify-between">
             <div>
-              <span class="text-cp-text-primary font-medium">
+              <span class="text-z-text font-medium">
                 {{ t('accounts.diagnostic.batchModal.scheduleTitle') }}
               </span>
-              <p class="text-[11px] text-cp-text-tertiary">
+              <p class="text-[11px] text-z-text-tertiary">
                 {{ t('accounts.diagnostic.batchModal.scheduleHint') }}
               </p>
             </div>
             <input
               v-model="enableSchedule"
               type="checkbox"
-              class="size-4 rounded border-cp-border text-cp-primary focus:ring-cp-primary"
+              :aria-label="t('accounts.diagnostic.batchModal.scheduleTitle')"
+              class="size-4 rounded border-z-border accent-z-primary"
             >
           </div>
 
           <div v-if="enableSchedule" class="flex flex-col gap-2 pt-1">
-            <label class="text-[11px] text-cp-text-secondary font-medium">
+            <span class="text-[11px] text-z-text-secondary font-medium">
               {{ t('accounts.diagnostic.batchModal.scheduleCron') }}
-            </label>
+            </span>
             <ZInput
               v-model="scheduleCronExpression"
+              :aria-label="t('accounts.diagnostic.batchModal.scheduleCron')"
               placeholder="*/30 * * * *"
               class="font-mono text-xs"
             />
@@ -608,35 +684,35 @@ function formatIso(isoStr?: string) {
             <div class="flex flex-wrap gap-1 pt-1">
               <button
                 type="button"
-                class="rounded bg-cp-surface px-1.5 py-0.5 text-[10px] border border-cp-border text-cp-text-secondary hover:bg-cp-hover"
+                class="rounded bg-z-bg-container px-1.5 py-0.5 text-[10px] border border-z-border text-z-text-secondary hover:bg-z-bg-text-hover"
                 @click="applyPresetCron('*/15 * * * *')"
               >
                 15m
               </button>
               <button
                 type="button"
-                class="rounded bg-cp-surface px-1.5 py-0.5 text-[10px] border border-cp-border text-cp-text-secondary hover:bg-cp-hover"
+                class="rounded bg-z-bg-container px-1.5 py-0.5 text-[10px] border border-z-border text-z-text-secondary hover:bg-z-bg-text-hover"
                 @click="applyPresetCron('*/30 * * * *')"
               >
                 30m
               </button>
               <button
                 type="button"
-                class="rounded bg-cp-surface px-1.5 py-0.5 text-[10px] border border-cp-border text-cp-text-secondary hover:bg-cp-hover"
+                class="rounded bg-z-bg-container px-1.5 py-0.5 text-[10px] border border-z-border text-z-text-secondary hover:bg-z-bg-text-hover"
                 @click="applyPresetCron('0 * * * *')"
               >
                 1h
               </button>
               <button
                 type="button"
-                class="rounded bg-cp-surface px-1.5 py-0.5 text-[10px] border border-cp-border text-cp-text-secondary hover:bg-cp-hover"
+                class="rounded bg-z-bg-container px-1.5 py-0.5 text-[10px] border border-z-border text-z-text-secondary hover:bg-z-bg-text-hover"
                 @click="applyPresetCron('0 */2 * * *')"
               >
                 2h
               </button>
               <button
                 type="button"
-                class="rounded bg-cp-surface px-1.5 py-0.5 text-[10px] border border-cp-border text-cp-text-secondary hover:bg-cp-hover"
+                class="rounded bg-z-bg-container px-1.5 py-0.5 text-[10px] border border-z-border text-z-text-secondary hover:bg-z-bg-text-hover"
                 @click="applyPresetCron('0 0 * * *')"
               >
                 00:00
@@ -646,40 +722,43 @@ function formatIso(isoStr?: string) {
         </div>
 
         <!-- 自动分组流转设置 -->
-        <div class="border-t border-cp-border/60 pt-3 flex flex-col gap-2">
+        <div class="border-t border-z-border-secondary pt-3 flex flex-col gap-2">
           <div class="flex items-center justify-between">
             <div>
-              <span class="text-cp-text-primary font-medium">
+              <span class="text-z-text font-medium">
                 {{ t('accounts.diagnostic.batchModal.autoSwitchGroupTitle') }}
               </span>
-              <p class="text-[11px] text-cp-text-tertiary">
+              <p class="text-[11px] text-z-text-tertiary">
                 {{ t('accounts.diagnostic.batchModal.autoSwitchGroupHint') }}
               </p>
             </div>
             <input
               v-model="autoSwitchGroup"
               type="checkbox"
-              class="size-4 rounded border-cp-border text-cp-primary focus:ring-cp-primary"
+              :aria-label="t('accounts.diagnostic.batchModal.autoSwitchGroupTitle')"
+              class="size-4 rounded border-z-border accent-z-primary"
             >
           </div>
 
           <div v-if="autoSwitchGroup" class="flex flex-col gap-2 pt-1">
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-cp-text-secondary font-medium">
+              <span class="text-[11px] text-z-text-secondary font-medium">
                 {{ t('accounts.diagnostic.batchModal.normalGroup') }}
-              </label>
+              </span>
               <ZSelect
                 v-model="normalGroupId"
+                :aria-label="t('accounts.diagnostic.batchModal.normalGroup')"
                 :options="groupSelectOptions"
                 class="text-xs"
               />
             </div>
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-cp-text-secondary font-medium">
+              <span class="text-[11px] text-z-text-secondary font-medium">
                 {{ t('accounts.diagnostic.batchModal.degradedGroup') }}
-              </label>
+              </span>
               <ZSelect
                 v-model="degradedGroupId"
+                :aria-label="t('accounts.diagnostic.batchModal.degradedGroup')"
                 :options="groupSelectOptions"
                 class="text-xs"
               />
@@ -687,30 +766,44 @@ function formatIso(isoStr?: string) {
           </div>
         </div>
 
-        <ZButton size="small" type="default" variant="solid" :loading="savingSchedule" @click="handleSaveScheduleConfig">
-          <Save class="size-3.5" />
-          {{ t('accounts.diagnostic.batchModal.saveScheduleConfig') }}
-        </ZButton>
+        <div class="flex items-center gap-2">
+          <ZButton size="small" type="default" variant="solid" :loading="savingSchedule" @click="handleSaveScheduleConfig">
+            <Save class="size-3.5" />
+            {{ t('accounts.diagnostic.batchModal.saveScheduleConfig') }}
+          </ZButton>
+
+          <ZButton
+            v-if="scheduleConfig.enabled"
+            size="small"
+            type="danger"
+            variant="plain"
+            :loading="savingSchedule"
+            @click="handleStopSchedule"
+          >
+            <Square class="size-3.5" />
+            {{ t('accounts.diagnostic.batchModal.stopScheduleBtn') }}
+          </ZButton>
+        </div>
       </div>
 
       <!-- 右侧：模型选择与目标账号勾选 -->
       <div class="flex flex-col gap-4">
         <div>
           <div class="mb-2 flex items-center justify-between">
-            <span class="text-xs font-semibold text-cp-text-primary">
+            <span class="text-xs font-semibold text-z-text">
               {{ t('accounts.diagnostic.singleModal.chooseModels') }}
             </span>
             <div class="flex items-center gap-2.5">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 text-xs text-cp-link hover:underline disabled:opacity-40"
+                class="inline-flex items-center gap-1 text-xs text-z-link hover:underline disabled:opacity-40"
                 :disabled="loadingModels || batchRunning"
                 @click="loadModels(true)"
               >
                 <RotateCcw class="size-3" :class="{ 'animate-spin': loadingModels }" />
                 <span>刷新</span>
               </button>
-              <span class="text-xs font-medium text-cp-primary">
+              <span class="text-xs font-medium text-z-primary-text">
                 {{ t('accounts.diagnostic.singleModal.selected', { count: selectedModels.length }) }}
               </span>
             </div>
@@ -722,23 +815,23 @@ function formatIso(isoStr?: string) {
           />
         </div>
 
-        <div class="border-t border-cp-border pt-3">
+        <div class="border-t border-z-border pt-3">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold text-cp-text-primary">
+            <span class="text-xs font-semibold text-z-text">
               选择目标检测账号 ({{ targetAccountIds.size }} / {{ eligibleAccounts.length }})
             </span>
             <div class="flex items-center gap-2">
               <button
                 type="button"
-                class="text-xs text-cp-link hover:underline"
+                class="text-xs text-z-link hover:underline"
                 @click="selectAllEligible"
               >
                 全选
               </button>
-              <span class="text-cp-text-quaternary">|</span>
+              <span class="text-z-text-quaternary">|</span>
               <button
                 type="button"
-                class="text-xs text-cp-link hover:underline"
+                class="text-xs text-z-link hover:underline"
                 @click="clearAccountSelection"
               >
                 清空
@@ -746,24 +839,35 @@ function formatIso(isoStr?: string) {
             </div>
           </div>
 
-          <div class="max-h-52 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50">
-            <div
+          <div class="max-h-52 overflow-y-auto rounded-lg border border-z-border bg-z-bg-container divide-y divide-z-border-secondary">
+            <label
               v-for="acc in eligibleAccounts"
               :key="acc.id"
-              class="flex items-center justify-between px-3 py-2 text-xs hover:bg-cp-hover transition cursor-pointer"
-              @click="toggleAccount(acc.id)"
+              :for="`${accountSelectionId}-${acc.id}`"
+              class="flex items-start gap-2 px-3 py-2 text-xs hover:bg-z-bg-text-hover transition cursor-pointer"
             >
-              <div class="flex items-center gap-2 min-w-0">
-                <input
-                  type="checkbox"
-                  :checked="targetAccountIds.has(acc.id)"
-                  class="size-3.5 rounded border-cp-border text-cp-primary focus:ring-cp-primary pointer-events-none"
+              <input
+                :id="`${accountSelectionId}-${acc.id}`"
+                type="checkbox"
+                :checked="targetAccountIds.has(acc.id)"
+                class="mt-0.5 size-3.5 shrink-0 rounded border-z-border accent-z-primary"
+                @change="toggleAccount(acc.id)"
+              >
+              <span class="grid min-w-0 flex-1 gap-1 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] sm:gap-3">
+                <span class="min-w-0 break-words text-z-text" :title="acc.email?.trim() || acc.id">
+                  {{ acc.email?.trim() || '—' }}
+                </span>
+                <span class="min-w-0 break-words font-bold text-z-text" :title="acc.name?.trim() || acc.id">
+                  {{ acc.name?.trim() || acc.id }}
+                </span>
+                <span
+                  class="min-w-0 whitespace-pre-line break-words text-z-text-secondary"
+                  :title="acc.notes?.trim()"
                 >
-                <span class="font-medium text-cp-text-primary truncate">{{ acc.name || acc.id }}</span>
-                <span class="text-[11px] text-cp-text-tertiary">({{ acc.authenticationKind }})</span>
-              </div>
-              <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ acc.id }}</span>
-            </div>
+                  {{ acc.notes?.trim() || '—' }}
+                </span>
+              </span>
+            </label>
           </div>
         </div>
       </div>
@@ -772,19 +876,19 @@ function formatIso(isoStr?: string) {
     <!-- 阶段 2: 结果概览与批次明细 -->
     <div v-else-if="currentTab === 'results'" class="flex flex-col gap-4">
       <!-- 批量检测中进度指示 -->
-      <div v-if="batchRunning" class="flex flex-col gap-2 rounded-lg border border-cp-border bg-cp-surface-secondary/50 p-3">
+      <div v-if="batchRunning" class="flex flex-col gap-2 rounded-lg border border-z-border bg-z-fill-quaternary p-3">
         <div class="flex items-center justify-between text-xs">
-          <span class="text-cp-primary font-medium animate-pulse flex items-center gap-1.5">
+          <span class="text-z-primary-text font-medium animate-pulse flex items-center gap-1.5">
             <RotateCcw class="size-3.5 animate-spin" />
             正在批量检测中… (并发: {{ concurrency }})
           </span>
-          <span class="font-mono text-cp-text-secondary">
+          <span class="font-mono text-z-text-secondary">
             {{ batchCompletedCount }} / {{ batchTotalCount }}
           </span>
         </div>
-        <div class="h-2 w-full overflow-hidden rounded-full bg-cp-surface-tertiary">
+        <div class="h-2 w-full overflow-hidden rounded-full bg-z-fill-tertiary">
           <div
-            class="h-full bg-cp-primary transition-all duration-300"
+            class="h-full bg-z-primary transition-all duration-300"
             :style="{ width: `${batchTotalCount > 0 ? (batchCompletedCount / batchTotalCount) * 100 : 0}%` }"
           />
         </div>
@@ -793,10 +897,10 @@ function formatIso(isoStr?: string) {
       <!-- 检测完成后的批次摘要卡片（检测中不展示上一轮残留） -->
       <div v-if="!batchRunning && lastBatchSummary" class="flex flex-col gap-3">
         <div class="flex items-center justify-between text-xs">
-          <span class="font-semibold text-cp-text-primary">本次检测概览</span>
+          <span class="font-semibold text-z-text">本次检测概览</span>
           <button
             type="button"
-            class="flex items-center gap-1 text-cp-text-tertiary hover:text-red-500 transition"
+            class="flex items-center gap-1 text-z-text-tertiary hover:text-red-500 transition"
             @click="clearBatchResults"
           >
             <Trash2 class="size-3.5" />
@@ -817,84 +921,108 @@ function formatIso(isoStr?: string) {
             <span class="text-xs text-amber-700 dark:text-amber-300 font-medium">异常 / 失败</span>
             <strong class="mt-1 block text-2xl font-bold text-amber-800 dark:text-amber-200">{{ lastBatchSummary.uncertain + lastBatchSummary.failed }}</strong>
           </div>
-          <div class="rounded-lg border border-cp-border bg-cp-surface-secondary/40 p-3">
-            <span class="text-xs text-cp-text-secondary font-medium">检测账号总数</span>
-            <strong class="mt-1 block text-2xl font-bold text-cp-text-primary">{{ lastBatchSummary.total }}</strong>
-          </div>
-        </div>
-
-        <div v-if="lastBatchSummary.degraded > 0" class="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-300">
-          <div class="flex items-center gap-1.5 font-semibold">
-            <AlertCircle class="size-4" />
-            降智账号清单 (ID: {{ lastBatchSummary.degraded_account_ids.join(', ') }})
+          <div class="rounded-lg border border-z-border bg-z-fill-quaternary p-3">
+            <span class="text-xs text-z-text-secondary font-medium">检测账号总数</span>
+            <strong class="mt-1 block text-2xl font-bold text-z-text">{{ lastBatchSummary.total }}</strong>
           </div>
         </div>
       </div>
 
       <!-- 当前测试中或本次测试的实时账号明细 -->
-      <div v-if="displayedBatchRecords.length > 0" class="flex flex-col gap-2">
-        <div class="flex items-center justify-between text-xs text-cp-text-secondary">
+      <div v-if="displayBatchRecords.length > 0" class="flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs text-z-text-secondary">
           <span class="font-medium">
-            {{ batchRunning ? '实时检测进度清单' : '本次检测账号明细' }} ({{ displayedBatchRecords.length }} / {{ batchTotalCount || displayedBatchRecords.length }})
+            {{ batchRunning ? '实时检测进度清单' : '本次检测账号明细' }} ({{ displayBatchRecords.length }} / {{ batchTotalCount || displayBatchRecords.length }})
           </span>
         </div>
-        <div class="max-h-64 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50 text-xs">
+        <div class="max-h-96 overflow-y-auto rounded-lg border border-z-border bg-z-bg-container text-xs">
+          <div class="hidden grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(18rem,2fr)] gap-3 border-b border-z-border bg-z-fill-quaternary px-3 py-2 font-medium text-z-text-secondary sm:grid">
+            <span>{{ t('accounts.diagnostic.batchModal.resultAccount') }}</span>
+            <span>{{ t('accounts.diagnostic.batchModal.resultNotes') }}</span>
+            <span>{{ t('accounts.diagnostic.batchModal.resultDetails') }}</span>
+          </div>
           <div
-            v-for="rec in displayedBatchRecords"
+            v-for="rec in displayBatchRecords"
             :key="rec.accountId"
-            class="flex flex-col gap-2 px-3 py-2.5 hover:bg-cp-hover transition"
+            class="grid grid-cols-1 gap-2 border-b border-z-border-secondary px-3 py-3 last:border-b-0 hover:bg-z-bg-text-hover transition sm:grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(18rem,2fr)] sm:gap-3"
           >
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="font-medium text-cp-text-primary truncate">
-                  {{ getAccountName(rec.accountId) }}
-                </span>
-                <span class="font-mono text-[11px] text-cp-text-quaternary">ID: {{ rec.accountId }}</span>
-              </div>
-              <div class="flex shrink-0 items-center gap-2">
+            <div class="min-w-0">
+              <div class="flex min-w-0 items-center gap-2">
                 <span
-                  class="rounded px-2 py-0.5 text-[10px] font-medium border"
+                  class="min-w-0 break-words font-medium text-z-text"
+                  :title="getAccountTooltipById(rec.accountId)"
+                >
+                  {{ getAccountLabel(rec.accountId) }}
+                </span>
+                <span
+                  class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium border"
                   :class="statusBadgeClass(rec.verdict)"
                 >
                   {{ t(`accounts.diagnostic.verdict.${rec.verdict}`) }}
                 </span>
-                <span class="font-mono text-[10px] text-cp-text-quaternary">
-                  {{ new Date(rec.checkedAt).toLocaleTimeString() }}
-                </span>
+              </div>
+              <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 text-[11px]">
+                <span class="min-w-0 break-words font-bold text-z-text">{{ getAccountName(rec.accountId) }}</span>
+                <span class="font-mono text-z-text-quaternary">· {{ new Date(rec.checkedAt).toLocaleTimeString() }}</span>
               </div>
             </div>
-            <div v-for="item in rec.items" :key="`${rec.accountId}-${item.model}`" class="rounded border border-cp-border/60 bg-cp-surface-secondary/50 p-2 text-[11px]">
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span class="font-mono font-semibold text-cp-text-primary">{{ item.model }}</span>
-                <span v-if="item.reason" class="text-cp-text-secondary">{{ item.reason }}</span>
-                <span v-if="item.http_status" class="font-mono text-cp-text-tertiary">HTTP {{ item.http_status }}</span>
-              </div>
-              <p v-if="item.error_message" class="mt-1 break-words text-rose-700 dark:text-rose-300">{{ item.error_message }}</p>
-              <details v-if="item.prompt || item.response" class="mt-1 text-cp-text-secondary">
-                <summary class="cursor-pointer select-none">查看请求与响应内容</summary>
-                <div class="mt-1 space-y-1">
-                  <pre v-if="item.prompt" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-cp-surface p-1.5 font-mono">{{ item.prompt }}</pre>
-                  <pre v-if="item.response" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-cp-surface p-1.5 font-mono">{{ item.response }}</pre>
-                  <span v-if="!item.response" class="text-cp-text-quaternary">无输出内容</span>
+            <div class="min-w-0 break-words text-z-text-secondary sm:pt-0.5">
+              <span class="text-[11px] text-z-text-tertiary sm:hidden">{{ t('accounts.diagnostic.batchModal.resultNotes') }}：</span>
+              {{ getAccountNotes(rec.accountId) }}
+            </div>
+            <div class="min-w-0 divide-y divide-z-border-secondary rounded-md bg-z-fill-quaternary px-2 sm:bg-transparent sm:px-0">
+              <div
+                v-for="item in rec.items"
+                :key="`${rec.accountId}-${item.model}`"
+                class="flex min-w-0 flex-col gap-1.5 py-1.5 first:pt-0 last:pb-0"
+              >
+                <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span class="font-mono text-[11px] text-z-text-secondary">{{ item.model }}</span>
+                  <span
+                    class="rounded px-1.5 py-0.5 text-[10px] font-medium border"
+                    :class="statusBadgeClass(item.status)"
+                  >
+                    {{ getDiagnosticStatusLabel(item.status) }}
+                  </span>
+                  <span class="min-w-0 break-words text-z-text-secondary">
+                    {{ getDiagnosticResultText(item) }}
+                  </span>
+                  <span v-if="item.http_status" class="font-mono text-[10px] text-z-text-tertiary">
+                    HTTP {{ item.http_status }}
+                  </span>
                 </div>
-              </details>
+                <p v-if="item.error_message" class="break-words text-[11px] text-rose-700 dark:text-rose-300">
+                  {{ item.error_message }}
+                </p>
+                <details v-if="item.prompt || item.response" class="text-[11px] text-z-text-secondary">
+                  <summary class="cursor-pointer select-none">查看请求与响应内容</summary>
+                  <div class="mt-1 space-y-1">
+                    <pre v-if="item.prompt" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-z-bg-container p-1.5 font-mono">{{ item.prompt }}</pre>
+                    <pre v-if="item.response" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded bg-z-bg-container p-1.5 font-mono">{{ item.response }}</pre>
+                    <span v-if="!item.response" class="text-z-text-quaternary">无输出内容</span>
+                  </div>
+                </details>
+              </div>
+              <div v-if="rec.items.length === 0" class="py-1.5 text-z-text-tertiary">
+                —
+              </div>
             </div>
           </div>
         </div>
       </div>
 
       <!-- 空状态 -->
-      <div v-else-if="!batchRunning" class="py-12 flex flex-col items-center justify-center text-center text-cp-text-tertiary">
-        <Clock class="size-8 stroke-1 mb-2 text-cp-text-quaternary" />
+      <div v-else-if="!batchRunning" class="py-12 flex flex-col items-center justify-center text-center text-z-text-tertiary">
+        <Clock class="size-8 stroke-1 mb-2 text-z-text-quaternary" />
         <p class="text-xs">暂无可显示的检测结果</p>
-        <p class="text-[11px] mt-1 text-cp-text-quaternary">可切换至“检测配置”勾选目标账号并开始检测</p>
+        <p class="text-[11px] mt-1 text-z-text-quaternary">可切换至“检测配置”勾选目标账号并开始检测</p>
       </div>
     </div>
 
     <!-- 阶段 3: 流转记录 -->
     <div v-else-if="currentTab === 'switch_logs'" class="flex flex-col gap-3">
       <div class="flex items-center justify-between text-xs">
-        <span class="text-cp-text-secondary">
+        <span class="text-z-text-secondary">
           共 {{ switchLogs.length }} 条自动流转记录
         </span>
         <button
@@ -908,15 +1036,20 @@ function formatIso(isoStr?: string) {
         </button>
       </div>
 
-      <div class="max-h-96 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50 text-xs">
+      <div class="max-h-96 overflow-y-auto rounded-lg border border-z-border bg-z-bg-container divide-y divide-z-border-secondary text-xs">
         <div
           v-for="log in switchLogs"
           :key="log.id"
-          class="flex items-center justify-between px-3 py-2.5 hover:bg-cp-hover transition"
+          class="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-z-bg-text-hover transition"
         >
-          <div class="flex flex-col gap-0.5">
-            <div class="flex items-center gap-2">
-              <span class="font-semibold text-cp-text-primary">{{ log.account_name || log.account_id }}</span>
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <span
+                class="min-w-0 break-words font-semibold text-z-text"
+                :title="getAccountTooltipById(log.account_id)"
+              >
+                {{ getAccountLabel(log.account_id, log.account_name) }}（{{ getAccountName(log.account_id) }}）
+              </span>
               <span
                 class="rounded px-1.5 py-0.2 text-[10px] font-medium"
                 :class="log.verdict === 'normal' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'"
@@ -924,19 +1057,19 @@ function formatIso(isoStr?: string) {
                 {{ t(`accounts.diagnostic.verdict.${log.verdict}`) }}
               </span>
             </div>
-            <div class="flex items-center gap-1 text-cp-text-tertiary">
+            <div class="flex items-center gap-1 text-z-text-tertiary">
               <span>{{ log.from_group_names?.join(', ') || '未分组' }}</span>
               <ArrowRight class="size-3" />
-              <span class="text-cp-text-secondary font-medium">{{ log.to_group_name || '新分组' }}</span>
+              <span class="text-z-text-secondary font-medium">{{ log.to_group_name || '新分组' }}</span>
             </div>
           </div>
 
-          <span class="font-mono text-[11px] text-cp-text-quaternary">
+          <span class="font-mono text-[11px] text-z-text-quaternary">
             {{ formatIso(log.switched_at) }}
           </span>
         </div>
 
-        <div v-if="switchLogs.length === 0" class="py-12 text-center text-xs text-cp-text-tertiary">
+        <div v-if="switchLogs.length === 0" class="py-12 text-center text-xs text-z-text-tertiary">
           {{ t('accounts.diagnostic.batchModal.emptyLogs') }}
         </div>
       </div>
@@ -944,7 +1077,7 @@ function formatIso(isoStr?: string) {
 
     <template #footer>
       <div class="flex w-full items-center justify-between">
-        <span class="text-xs text-cp-text-tertiary">
+        <span class="text-xs text-z-text-tertiary">
           {{ currentTab === 'setup' ? t('accounts.diagnostic.batchModal.concurrencyHint') : '' }}
         </span>
 

@@ -116,14 +116,14 @@ const remaining7dQuota = computed(() => getRemainingQuotaPercent(window7d.value)
 </script>
 
 <template>
-  <div v-if="window5h || window7d" class="flex flex-col justify-center gap-1 font-mono text-cp-xs tabular-nums leading-tight">
+  <div v-if="window5h || window7d" class="flex flex-col justify-center gap-1 font-mono text-z-xs tabular-nums leading-tight">
     <div
       v-if="window5h"
       class="flex min-w-0 items-center font-mono"
       :title="window5h?.resetAtDisplay && window5h.resetAtDisplay !== '—' ? t('accounts.quota.resets', { resetAtDisplay: window5h.resetAtDisplay }) : undefined"
     >
-      <span class="shrink-0 font-bold text-cp-text-secondary">5h:</span>
-      <span class="truncate font-medium text-cp-text">
+      <span class="shrink-0 font-bold text-z-text-secondary">5h:</span>
+      <span class="truncate font-medium text-z-text">
         {{ remaining5hTime }}<template v-if="remaining5hQuota">({{ remaining5hQuota }})</template>
       </span>
     </div>
@@ -132,13 +132,13 @@ const remaining7dQuota = computed(() => getRemainingQuotaPercent(window7d.value)
       class="flex min-w-0 items-center font-mono"
       :title="window7d?.resetAtDisplay && window7d.resetAtDisplay !== '—' ? t('accounts.quota.resets', { resetAtDisplay: window7d.resetAtDisplay }) : undefined"
     >
-      <span class="shrink-0 font-bold text-cp-text-secondary">7d:</span>
-      <span class="truncate font-medium text-cp-text">
+      <span class="shrink-0 font-bold text-z-text-secondary">7d:</span>
+      <span class="truncate font-medium text-z-text">
         {{ remaining7dTime }}<template v-if="remaining7dQuota">({{ remaining7dQuota }})</template>
       </span>
     </div>
   </div>
-  <div v-else class="text-cp-text-quaternary font-mono">
+  <div v-else class="text-z-text-quaternary font-mono">
     —
   </div>
 </template>

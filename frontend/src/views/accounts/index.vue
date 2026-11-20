@@ -153,7 +153,7 @@ const {
   connectionTestStartedAt,
   connectionTestFinishedAt,
   connectionTestDurationMs,
-  testingConnectionIds,
+  testingAccountId,
   loadingConnectionTestModels,
   refreshingConnectionTestModels,
   connectionTestSelectedModel,
@@ -350,7 +350,7 @@ function formatDateTime(value: string | null | undefined): string {
       <template #body>
         <div class="flex min-h-0 flex-col xl:h-full">
           <ZTable
-            class="h-100! min-h-100 flex-none [--cp-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1"
+            class="h-100! min-h-100 flex-none [--z-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1"
             :columns="visibleColumns"
             :data="accounts"
             :loading="loading"
@@ -363,7 +363,7 @@ function formatDateTime(value: string | null | undefined): string {
             <template #expander="{ row }">
               <button
                 type="button"
-                class="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-cp-text-secondary transition hover:bg-cp-bg-text-hover hover:text-cp-text"
+                class="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-z-text-secondary transition hover:bg-z-bg-text-hover hover:text-z-text"
                 :title="expandedAccountIds.has(row.id) ? t('accounts.page.collapseStatistics') : t('accounts.page.expandStatistics')"
                 @click.stop="toggleExpanded(row.id)"
               >
@@ -447,13 +447,13 @@ function formatDateTime(value: string | null | undefined): string {
             </template>
 
             <template #planType="{ row }">
-              <div class="flex min-w-0 justify-center">
-                <AccountPlanBadge :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
+              <div class="-mx-3 flex min-w-0 justify-center">
+                <AccountPlanBadge wrap :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
               </div>
             </template>
 
             <template #accountBenefits="{ row }">
-              <div class="min-w-0 whitespace-pre-line text-center text-cp-sm leading-tight text-cp-text-secondary">
+              <div class="min-w-0 whitespace-pre-line text-center text-z-sm leading-tight text-z-text-secondary">
                 <div>
                   {{ row.resetCredits ? t('accounts.fields.resetCards', { count: row.resetCredits.availableCount, expiresAt: row.resetCredits.expiresAtDisplay || t('common.values.unknown') }) : t('accounts.fields.resetCardsUnavailable') }}
                 </div>
@@ -491,7 +491,7 @@ function formatDateTime(value: string | null | undefined): string {
             <template #addedAtDisplay="{ row }">
               <div
                 v-if="row.addedAtDisplay"
-                class="whitespace-pre-line! font-mono text-cp-sm tabular-nums text-cp-text-secondary leading-tight"
+                class="whitespace-pre-line! font-mono text-z-sm tabular-nums text-z-text-secondary leading-tight"
                 :title="row.addedAtDisplay"
               >
                 {{ formatDateTime(row.addedAtDisplay) }}
@@ -501,7 +501,7 @@ function formatDateTime(value: string | null | undefined): string {
             <template #accessTokenExpiresAtDisplay="{ row }">
               <div
                 v-if="row.accessTokenExpiresAtDisplay"
-                class="whitespace-pre-line! font-mono text-cp-sm tabular-nums text-cp-text-secondary leading-tight"
+                class="whitespace-pre-line! font-mono text-z-sm tabular-nums text-z-text-secondary leading-tight"
                 :title="row.accessTokenExpiresAtDisplay"
               >
                 {{ formatDateTime(row.accessTokenExpiresAtDisplay) }}
@@ -515,7 +515,7 @@ function formatDateTime(value: string | null | undefined): string {
                 :downloading-catalog="downloadingCatalogAccountIds.has(row.id)"
                 :recovering="recoveringAccountIds.has(row.id)"
                 :refreshing="refreshingAccountIds.has(row.id)"
-                :testing="testingConnectionIds.has(row.id)"
+                :testing="testingAccountId === row.id"
                 :toggling-scheduling="togglingSchedulingAccountIds.has(row.id)"
                 @edit="openAccountEdit"
                 @delete="requestDeleteAccount"

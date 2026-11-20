@@ -636,6 +636,12 @@ impl SettingsStore for MemorySettingsStore {
             }
         }
         let updated = RuntimeSettings {
+            openai_oauth_guardian_review_model: command
+                .openai_oauth_guardian_review_model
+                .unwrap_or(settings.openai_oauth_guardian_review_model),
+            openai_request_country: command
+                .openai_request_country
+                .unwrap_or_else(|| settings.openai_request_country.clone()),
             request_profiles,
             config_revision: next_revision(settings.config_revision),
             model_mappings: command.model_mappings,
@@ -745,6 +751,8 @@ impl MemoryAccountGroupStore {
                 primary_id.clone(),
                 AccountGroupRecord {
                     allow_image_generation: true,
+                    allow_subagents: true,
+                    model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: primary_id,
                     name: "Alpha routing".to_owned(),
@@ -768,6 +776,8 @@ impl MemoryAccountGroupStore {
                 secondary_id.clone(),
                 AccountGroupRecord {
                     allow_image_generation: true,
+                    allow_subagents: true,
+                    model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: secondary_id,
                     name: "Beta routing".to_owned(),
@@ -931,6 +941,8 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         let now = Utc::now();
         let record = AccountGroupRecord {
             allow_image_generation: command.allow_image_generation,
+            allow_subagents: command.allow_subagents,
+            model_access: command.model_access,
             fast_mode: command.fast_mode,
             id: command.id.clone(),
             name: command.name,
@@ -965,6 +977,12 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         record.color = command.color;
         if let Some(fast_mode) = command.fast_mode {
             record.fast_mode = fast_mode;
+        }
+        if let Some(allowed) = command.allow_subagents {
+            record.allow_subagents = allowed;
+        }
+        if let Some(model_access) = command.model_access {
+            record.model_access = model_access;
         }
         if let Some(allowed) = command.allow_image_generation {
             record.allow_image_generation = allowed;
@@ -1020,6 +1038,30 @@ fn mutation(
 
 #[async_trait]
 impl ClientKeyStore for MemoryClientKeyStore {
+    async fn budget_reference_accounts(
+        &self,
+        _: &gateway_core::policy::ClientApiKeyId,
+        _: &str,
+        _: &str,
+    ) -> gateway_admin::ports::store::AdminStoreResult<
+        gateway_admin::model::client_keys::BudgetReferenceAccountPage,
+    > {
+        Err(unavailable("reference accounts"))
+    }
+
+    async fn batch_update_client_keys(
+        &self,
+        _: gateway_admin::model::client_keys::BatchUpdateClientKeys,
+        _: gateway_admin::ports::store::BatchClientKeyProfileMerger,
+        _: &MutationContext,
+    ) -> AdminStoreResult<Revision> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "client key",
+            "unused batch update",
+        ))
+    }
+
     async fn client_key_budget_window(
         &self,
         _: &gateway_core::policy::ClientApiKeyId,
@@ -1086,6 +1128,15 @@ impl ClientKeyStore for MemoryClientKeyStore {
             record.budget.weekly_used_usd = gateway_core::metering::Decimal::ZERO;
         }
         Ok(())
+    }
+
+    async fn client_key_budget(
+        &self,
+        id: &gateway_core::policy::ClientApiKeyId,
+    ) -> AdminStoreResult<Option<gateway_core::engine::budget::ClientBudgetStatus>> {
+        self.get_client_key(id)
+            .await
+            .map(|key| key.map(|row| row.budget))
     }
 
     async fn get_client_key(
@@ -1208,6 +1259,13 @@ impl AccountStore for UnusedStore {
             .expect("account")
             .as_ref()
             .is_some_and(|account| account.account.id == id))
+    }
+
+    async fn load_recent_stats(
+        &self,
+        _: chrono::DateTime<chrono::Utc>,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::accounts::AccountRecentStatsRecord>> {
+        Ok(Vec::new())
     }
 
     async fn list_plugin_accounts(
@@ -1548,6 +1606,23 @@ impl ObservabilityStore for UnusedStore {
         _: Granularity,
     ) -> AdminStoreResult<Vec<RequestMetricPoint>> {
         Err(unavailable("dashboard trend"))
+    }
+
+    async fn client_key_statistics(
+        &self,
+        _: TimeRange,
+        _: &gateway_core::policy::ClientApiKeyId,
+        _: gateway_admin::model::observability::KeyUsageMetric,
+    ) -> AdminStoreResult<gateway_admin::model::observability::KeyStatisticsOverview> {
+        Ok(Default::default())
+    }
+
+    async fn client_key_models(
+        &self,
+        _: TimeRange,
+        _: &gateway_core::policy::ClientApiKeyId,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::observability::KeyModelRow>> {
+        Ok(Default::default())
     }
 
     async fn usage_trend(
@@ -1935,6 +2010,9 @@ fn test_runtime_settings() -> RuntimeSettings {
         ),
     ]);
     RuntimeSettings {
+        openai_oauth_guardian_review_model:
+            gateway_core::settings::default_oauth_guardian_review_model(),
+        openai_request_country: Default::default(),
         request_profiles: Default::default(),
         config_revision: Revision::new(7).expect("revision"),
         model_mappings: mappings,

@@ -120,6 +120,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
             weight: Default::default(),
             model_access: Default::default(),
             outbound_proxy_id: None,
+            outbound_proxy_name: None,
             outbound_proxy: None,
             outbound_proxy_enabled: true,
             credential_state: facts.credential_state,

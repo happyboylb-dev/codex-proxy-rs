@@ -167,46 +167,46 @@ const concurrencyDisplay = computed(() => {
     <ZCard as="article" padding="compact">
       <div class="flex items-stretch justify-between gap-3">
         <div class="flex min-w-0 flex-1 flex-col justify-between">
-          <p class="m-0 text-cp-sm leading-none font-heavy text-cp-text-secondary">
+          <p class="m-0 text-z-sm leading-none font-heavy text-z-text-secondary">
             {{ t('accounts.overview.quotaAndConcurrency') }}
           </p>
 
           <div class="my-1.5 flex min-w-0 flex-col gap-1 text-xs">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-cp-text-secondary text-[11px] truncate">
+              <span class="text-z-text-secondary text-[11px] truncate">
                 {{ t('accounts.overview.fiveHourRemainingQuota') }}：
               </span>
-              <strong class="font-mono text-xs font-bold text-cp-text tabular-nums shrink-0">
+              <strong class="font-mono text-xs font-bold text-z-text tabular-nums shrink-0">
                 {{ remaining5hDisplay }}
               </strong>
             </div>
 
             <div class="flex items-center justify-between gap-2">
-              <span class="text-cp-text-secondary text-[11px] truncate">
+              <span class="text-z-text-secondary text-[11px] truncate">
                 {{ t('accounts.overview.sevenDayRemainingQuota') }}：
               </span>
-              <strong class="font-mono text-xs font-bold text-cp-text tabular-nums shrink-0">
+              <strong class="font-mono text-xs font-bold text-z-text tabular-nums shrink-0">
                 {{ remaining7dDisplay }}
               </strong>
             </div>
 
             <div class="flex items-center justify-between gap-2">
-              <span class="text-cp-text-secondary text-[11px] truncate">
+              <span class="text-z-text-secondary text-[11px] truncate">
                 {{ t('accounts.overview.totalConcurrency') }}：
               </span>
-              <strong class="font-mono text-xs font-bold text-cp-text tabular-nums shrink-0">
+              <strong class="font-mono text-xs font-bold text-z-text tabular-nums shrink-0">
                 {{ concurrencyDisplay }}
               </strong>
             </div>
           </div>
 
-          <p class="m-0 truncate text-[11px] leading-none font-emphasis text-cp-text-quaternary">
+          <p class="m-0 truncate text-[11px] leading-none font-emphasis text-z-text-quaternary">
             {{ t('accounts.overview.activeAccountsOnly', { count: activeAccounts.length }) }}
           </p>
         </div>
 
         <ZMotionIcon
-          class="inline-flex size-9 shrink-0 items-center justify-center self-start rounded-lg bg-cp-blue-container text-cp-blue-on-container"
+          class="inline-flex size-9 shrink-0 items-center justify-center self-start rounded-lg bg-z-blue-container text-z-blue-on-container"
         >
           <Zap class="size-4.5" />
         </ZMotionIcon>

@@ -44,11 +44,11 @@ function toggle(model: string) {
       :disabled="disabled"
     >
       <template #prefix>
-        <Search class="size-4 text-cp-text-tertiary" />
+        <Search class="size-4 text-z-text-tertiary" />
       </template>
     </ZInput>
 
-    <div class="flex items-center justify-between text-xs text-cp-text-secondary py-1">
+    <div class="flex items-center justify-between text-xs text-z-text-secondary py-1">
       <span>
         {{ query.trim()
           ? t('accounts.diagnostic.singleModal.matchedCount', { count: matches.length })
@@ -56,7 +56,7 @@ function toggle(model: string) {
       </span>
       <button
         type="button"
-        class="text-xs text-cp-link hover:underline disabled:opacity-40"
+        class="text-xs text-z-link hover:underline disabled:opacity-40"
         :disabled="disabled || modelValue.length === 0"
         @click="emit('update:modelValue', [])"
       >
@@ -64,20 +64,20 @@ function toggle(model: string) {
       </button>
     </div>
 
-    <div class="max-h-60 overflow-y-auto rounded-lg border border-cp-border bg-cp-surface divide-y divide-cp-border/50">
+    <div class="max-h-60 overflow-y-auto rounded-lg border border-z-border bg-z-bg-container divide-y divide-z-border-secondary">
       <button
         v-for="model in matches"
         :key="model"
         type="button"
-        class="flex w-full items-center justify-between px-3 py-2 text-left text-xs transition hover:bg-cp-hover focus:outline-none"
-        :class="modelValue.includes(model) ? 'bg-cp-primary-container/30 text-cp-primary' : 'text-cp-text-primary'"
+        class="flex w-full items-center justify-between px-3 py-2 text-left text-xs transition hover:bg-z-bg-text-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-z-control-outline"
+        :class="modelValue.includes(model) ? 'bg-z-primary-container/60 text-z-primary-on-container' : 'text-z-text'"
         :disabled="disabled"
         @click="toggle(model)"
       >
         <div class="flex items-center gap-2 min-w-0">
           <span
             class="flex size-4 shrink-0 items-center justify-center rounded border transition"
-            :class="modelValue.includes(model) ? 'border-cp-primary bg-cp-primary text-white' : 'border-cp-border'"
+            :class="modelValue.includes(model) ? 'border-z-primary bg-z-primary text-z-text-light-solid' : 'border-z-border bg-z-bg-container'"
           >
             <Check v-if="modelValue.includes(model)" class="size-3" />
           </span>
@@ -86,13 +86,13 @@ function toggle(model: string) {
 
         <span
           v-if="modelValue.includes(model)"
-          class="shrink-0 text-[11px] font-semibold text-cp-primary"
+          class="shrink-0 text-[11px] font-semibold text-z-primary-text"
         >
           #{{ modelValue.indexOf(model) + 1 }}
         </span>
       </button>
 
-      <div v-if="matches.length === 0" class="py-6 text-center text-xs text-cp-text-tertiary">
+      <div v-if="matches.length === 0" class="py-6 text-center text-xs text-z-text-tertiary">
         {{ t('accounts.diagnostic.singleModal.noModels') }}
       </div>
     </div>

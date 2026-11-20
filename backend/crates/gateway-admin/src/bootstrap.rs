@@ -201,7 +201,7 @@ async fn initialize_inner(
             PluginDistributionPorts::new(plugin_distribution, store.proxies()),
             snapshot.clone(),
             plugin_preparation,
-            published_snapshot,
+            published_snapshot.clone(),
             store.plugin_state(),
         )),
         key_usage,
@@ -219,6 +219,7 @@ async fn initialize_inner(
             store.account_groups(),
             store.account_runtime(),
             snapshot.clone(),
+            published_snapshot,
         )),
         account_checks,
         codex_diagnostic: codex_diagnostic.clone(),
@@ -351,7 +352,7 @@ pub fn initialize_accounts(
     providers: ProviderAdminRegistry,
     snapshot: Arc<dyn SnapshotControl>,
     probe: Arc<dyn AccountProbe>,
-    _upstream_info: Option<Arc<dyn ports::peer::PeerUpstreamService>>,
+    upstream_info: Option<Arc<dyn ports::peer::PeerUpstreamService>>,
 ) -> Arc<dyn AccountsService> {
     Arc::new(DefaultAccountsService::new(
         accounts,
@@ -361,6 +362,7 @@ pub fn initialize_accounts(
         providers,
         snapshot,
         probe,
+        upstream_info,
     ))
 }
 

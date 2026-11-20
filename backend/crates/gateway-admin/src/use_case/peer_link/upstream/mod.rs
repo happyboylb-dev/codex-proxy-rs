@@ -19,12 +19,13 @@ use crate::{
         provider::ProviderAdminRegistry,
     },
 };
-pub(crate) use accounts::read_quota;
+pub(crate) use accounts::{read_quota, read_quotas};
 use gateway_core::{
     account::{ProviderAccountId, ProviderAccountStore, UpstreamInfoSource},
     error::StoreError,
     task::{WorkerContribution, WorkerDefinitionError},
 };
+pub(crate) use projection::account_capacity;
 use service::PeerInfoService;
 
 /// 组合根独立注册公共互联 Worker，不属于任何具体 Provider 的任务集合

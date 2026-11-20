@@ -3,7 +3,9 @@
 use std::{fmt, time::Duration};
 
 use gateway_core::account::FastMode;
+use gateway_core::engine::middleware::MiddlewareHeader;
 use gateway_protocol::openai::{
+    CODEX_AUTO_REVIEW_MODEL, CodexGuardianRole,
     CodexResponsesRequestSemantics as CodexRequestSemantics,
     codex_responses_request_semantics_with_turn_metadata, events,
 };
@@ -20,6 +22,29 @@ pub(crate) const PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE: &str =
     "Previous response was not found. Retrying the full request.";
 /// Codex 自动审批（Guardian）请求声明的子代理类型
 const GUARDIAN_SUBAGENT_KIND: &str = "guardian";
+/// 分组显式覆盖后的档位；强制加速仅使用所选账号对该模型的目录声明
+pub(crate) fn fast_policy_tier(
+    mode: FastMode,
+    current: Option<&str>,
+    advertises: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let target = match mode {
+        FastMode::Enabled if advertises("priority") => "priority",
+        FastMode::Ultrafast if advertises("ultrafast") => "ultrafast",
+        FastMode::Disabled
+            if current.is_some_and(|tier| {
+                ["priority", "fast", "ultrafast"]
+                    .iter()
+                    .any(|name| tier.trim().eq_ignore_ascii_case(name))
+            }) =>
+        {
+            "default"
+        }
+        _ => return None,
+    };
+    (current != Some(target)).then_some(target)
+}
+
 /// Codex Responses 上游请求体
 ///
 /// 发往上游的 Responses 请求
@@ -36,6 +61,8 @@ pub struct CodexResponsesRequest {
     body: Map<String, Value>,
     /// API 边界保存、Provider 逐条恢复的普通客户端请求头
     pub(crate) passthrough_headers: HeaderMap,
+    /// 原始请求的 Guardian 身份，保留 HTTP 两侧冲突和 WS 帧边界的判定结果
+    pub(crate) guardian_role: Option<CodexGuardianRole>,
     /// 是否由客户端显式提供了 prompt cache key
     pub explicit_prompt_cache_key: bool,
     /// 客户端会话 ID
@@ -50,8 +77,6 @@ pub struct CodexResponsesRequest {
     pub client_thread_id: Option<String>,
     /// 客户端 request ID，仅保留在受控本地上下文
     pub client_request_id: Option<String>,
-    /// 客户端 turn ID，仅保留在受控本地上下文
-    pub client_turn_id: Option<String>,
     /// 连接池和 affinity 使用的本地会话身份，不发送上游
     pub local_conversation_id: Option<String>,
     /// 变体身份键
@@ -70,12 +95,10 @@ pub struct CodexResponsesRequest {
     pub turn_state: Option<String>,
     /// turn metadata 透传头
     pub turn_metadata: Option<String>,
-    /// beta features 透传头
-    pub beta_features: Option<String>,
+    /// 实际入站为 WS 帧时，观测优先使用本帧的轮次元数据
+    pub(crate) websocket_frame: bool,
     /// 下游 `version` 扩展头；存在时上游值由 Desktop 版本画像统一生成
     pub version: Option<String>,
-    /// timing metrics 透传头
-    pub include_timing_metrics: Option<String>,
     /// Responses Lite 请求语义；HTTP 使用 header，WebSocket 使用 client metadata 投影
     pub responses_lite: Option<String>,
     /// Memory consolidation 请求语义；HTTP 与 WebSocket opening 均使用 header
@@ -598,6 +621,7 @@ impl CodexResponsesRequest {
         Self {
             body,
             passthrough_headers: HeaderMap::new(),
+            guardian_role: None,
             explicit_prompt_cache_key: false,
             client_conversation_id: None,
             client_session_id: None,
@@ -605,7 +629,6 @@ impl CodexResponsesRequest {
             client_account_follow_only: false,
             client_thread_id: None,
             client_request_id: None,
-            client_turn_id: None,
             local_conversation_id: None,
             variant_identity: None,
             client_ip: None,
@@ -615,9 +638,8 @@ impl CodexResponsesRequest {
             force_http_sse: false,
             turn_state: None,
             turn_metadata: None,
-            beta_features: None,
+            websocket_frame: false,
             version: None,
-            include_timing_metrics: None,
             responses_lite: None,
             memgen_request: None,
             codex_window_id: None,
@@ -711,31 +733,6 @@ impl CodexResponsesRequest {
         self.body.get("service_tier").and_then(Value::as_str)
     }
 
-    /// 只改写顶层档位；开启需要目录证据，其他显式档位保留客户端选择
-    pub(crate) fn apply_fast_policy(&mut self, mode: FastMode, supports_priority: bool) -> bool {
-        let tier = self.service_tier().map(str::trim);
-        let target = match mode {
-            FastMode::Disabled
-                if tier.is_some_and(|tier| {
-                    tier.eq_ignore_ascii_case("priority") || tier.eq_ignore_ascii_case("fast")
-                }) =>
-            {
-                "default"
-            }
-            FastMode::Enabled
-                if supports_priority
-                    && (matches!(self.body.get("service_tier"), None | Some(Value::Null))
-                        || tier.is_some_and(|tier| tier.eq_ignore_ascii_case("default"))) =>
-            {
-                "priority"
-            }
-            _ => return false,
-        };
-        self.body
-            .insert("service_tier".to_owned(), Value::String(target.to_owned()));
-        true
-    }
-
     /// 前一个 response ID
     pub fn previous_response_id(&self) -> Option<&str> {
         self.body
@@ -774,7 +771,11 @@ impl CodexResponsesRequest {
     ) -> CodexRequestSemantics {
         codex_responses_request_semantics_with_turn_metadata(
             self.body(),
-            self.turn_metadata.as_deref(),
+            gateway_protocol::openai::observed_turn_metadata(
+                self.body(),
+                self.turn_metadata.as_deref(),
+                self.websocket_frame,
+            ),
             previous_reasoning_effort_override,
         )
     }
@@ -803,6 +804,30 @@ impl CodexResponsesRequest {
     /// Codex 执行命令前的 Guardian 自动审批请求；客户端以 `guardian` 子代理类型声明
     pub fn is_guardian(&self) -> bool {
         self.subagent_kind().as_deref() == Some(GUARDIAN_SUBAGENT_KIND)
+    }
+
+    /// Codex 仅为实际选中的专用审核模型补 reviewer 标记，显式头及中间件仍有各自的覆盖权
+    pub(crate) fn oauth_guardian_role(
+        &self,
+        middleware_headers: &[MiddlewareHeader],
+    ) -> Option<CodexGuardianRole> {
+        const HEADER: &str = "x-codex-guardian";
+        let header = middleware_headers
+            .iter()
+            .find(|header| header.name().eq_ignore_ascii_case(HEADER))
+            .map(|header| header.value().as_ref())
+            .or_else(|| self.passthrough_headers.get(HEADER).map(|v| v.as_bytes()));
+        match header {
+            Some(b"reviewer") => Some(CodexGuardianRole::Reviewer),
+            Some(b"classifier") => Some(CodexGuardianRole::Classifier),
+            Some(_) => None,
+            None if self.guardian_role == Some(CodexGuardianRole::Reviewer)
+                && self.model() != CODEX_AUTO_REVIEW_MODEL =>
+            {
+                None
+            }
+            None => self.guardian_role,
+        }
     }
 
     /// 设置 / 合并 client metadata

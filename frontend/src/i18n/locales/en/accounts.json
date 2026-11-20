@@ -11,11 +11,11 @@
       "empty": "No observed quota buckets",
       "invalid": "Enter a whole number from 1 to 100 or leave blank for no limit",
       "limit": "Scheduling limit",
-      "warmup": "Warmup",
+      "warmup": "Warmup on reset",
       "model": "Warmup model",
       "modelPlaceholder": "Select model",
       "invalidModel": "Enter a valid warmup model ID",
-      "subtitle": "Configure quota limits and warmup after reset"
+      "subtitle": "Configure quota limits and warmup on reset"
     },
     "quota": {
       "general": "General quota",
@@ -128,7 +128,6 @@
         "failed": "Connection test failed",
         "modelRequired": "Select a model to test",
         "browserUnsupported": "The current browser does not support connection testing",
-        "missingCompletion": "The connection test did not return a completion event",
         "invalidResponse": "Could not parse the test response",
         "disconnected": "Connection lost during the test"
       },
@@ -233,6 +232,7 @@
       "searchOrAddModels": "Search or add models",
       "searchOrEnterId": "Search models or enter a full ID",
       "addModel": "Add model",
+      "addImageModels": "Add common OpenAI image models",
       "customModels": "Custom",
       "availableModels": "Available models",
       "upstreamCatalog": "Upstream catalog",
@@ -328,7 +328,7 @@
       "resetRefreshFailed": "Quota reset succeeded, but the latest quota could not be loaded: {value}",
       "statusRestored": "Account status restored",
       "staleAccount": "Account {id} is out of date, select it again",
-      "unsupportedProvider": "Unsupported provider: {provider}"
+      "deletionResultUnknown": "Deletion result unknown. Check the account list"
     },
     "usage": {
       "call": "Calls",
@@ -654,6 +654,7 @@
       "invalidCredentials": "Invalid credentials",
       "accountUnavailable": "Account is unavailable or has been banned",
       "count": "Accounts",
+      "proxy": "Proxy",
       "resetRemaining": "Reset remaining",
       "recentStats": "Last {minutes}m Stats"
     },
@@ -691,6 +692,7 @@
         "summaryAbnormal": "{count} abnormal",
         "configure": "Schedule Settings",
         "runNow": "Run All Now",
+        "stopSuccess": "Scheduled diagnostic stopped",
         "switchLogs": "Switch Logs",
         "switchLogsCount": "Switch Logs ({count})"
       },
@@ -778,7 +780,11 @@
         "colFromGroup": "From Group",
         "colToGroup": "To Group",
         "colVerdict": "Verdict",
-        "colTime": "Switched At"
+        "colTime": "Switched At",
+        "resultAccount": "Account",
+        "resultNotes": "Notes",
+        "resultDetails": "Diagnostic Result",
+        "resultPrediction": "Predicted {model}"
       }
     },
     "page": {
@@ -825,6 +831,16 @@
       "morePlans": "View {count} more plans",
       "nodeQuota": "Node quota",
       "quota": "Upstream quota"
+    },
+    "recentStats": {
+      "columnLabel": "Last {minutes}m Stats",
+      "filterLabel": "Window",
+      "minuteUnit": "min",
+      "errorCount": "Errors",
+      "requestCount": "Requests",
+      "tokens": "Tokens",
+      "avgFirstTokenMs": "Avg TTFT",
+      "cacheRate": "Cache Rate"
     }
   }
 }

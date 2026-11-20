@@ -11,11 +11,11 @@
       "empty": "没有已观测的额度桶",
       "invalid": "请输入 1～100 的整数，留空表示不限制",
       "limit": "调度上限",
-      "warmup": "预热",
+      "warmup": "重置预热",
       "model": "预热模型",
       "modelPlaceholder": "选择模型",
       "invalidModel": "请输入有效的预热模型 ID",
-      "subtitle": "设置额度上限与重置后预热"
+      "subtitle": "设置额度上限与重置预热"
     },
     "quota": {
       "general": "通用额度",
@@ -128,7 +128,6 @@
         "failed": "测试连接失败",
         "modelRequired": "未选择模型",
         "browserUnsupported": "当前浏览器不支持连接测试",
-        "missingCompletion": "测试连接未返回完成事件",
         "invalidResponse": "测试响应解析失败",
         "disconnected": "测试连接已断开"
       },
@@ -233,6 +232,7 @@
       "searchOrAddModels": "搜索或添加模型",
       "searchOrEnterId": "搜索模型或输入完整 ID",
       "addModel": "添加模型",
+      "addImageModels": "添加常用 OpenAI 生图模型",
       "customModels": "自定义",
       "availableModels": "可选模型",
       "upstreamCatalog": "上游目录",
@@ -328,7 +328,7 @@
       "resetRefreshFailed": "额度已重置，但最新额度加载失败：{value}",
       "statusRestored": "账号状态已恢复",
       "staleAccount": "账号 {id} 的页面数据已失效，请重新选择",
-      "unsupportedProvider": "不支持的 Provider：{provider}"
+      "deletionResultUnknown": "删除结果未知，请核对账号列表"
     },
     "usage": {
       "call": "调用",
@@ -654,6 +654,7 @@
       "invalidCredentials": "凭据无效",
       "accountUnavailable": "账号不可用或已被封禁",
       "count": "账号数",
+      "proxy": "代理",
       "resetRemaining": "重置剩余时间",
       "recentStats": "近{minutes}分钟统计"
     },
@@ -691,6 +692,7 @@
         "summaryAbnormal": "{count} 个异常",
         "configure": "调度设置",
         "runNow": "立即全量检测",
+        "stopSuccess": "定时检测任务已停止",
         "switchLogs": "流转记录",
         "switchLogsCount": "流转记录 ({count})"
       },
@@ -778,7 +780,11 @@
         "colFromGroup": "原分组",
         "colToGroup": "目标分组",
         "colVerdict": "判定结果",
-        "colTime": "流转时间"
+        "colTime": "流转时间",
+        "resultAccount": "账号名",
+        "resultNotes": "备注",
+        "resultDetails": "检测结果",
+        "resultPrediction": "预测 {model}"
       }
     },
     "page": {
@@ -825,6 +831,16 @@
       "morePlans": "查看其余 {count} 种套餐",
       "nodeQuota": "节点额度",
       "quota": "上游额度"
+    },
+    "recentStats": {
+      "columnLabel": "近{minutes}分钟统计",
+      "filterLabel": "统计窗口",
+      "minuteUnit": "分钟",
+      "errorCount": "错误次数",
+      "requestCount": "请求数",
+      "tokens": "token",
+      "avgFirstTokenMs": "平均首字延迟",
+      "cacheRate": "缓存率"
     }
   }
 }

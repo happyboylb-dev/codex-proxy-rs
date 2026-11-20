@@ -1,3 +1,3 @@
-# SQLx migration checksums are byte-sensitive; keep migration inputs portable across hosts.
-backend/migrations/*.sql text eol=lf
+# 迁移按原始字节保存，避免检出时改变已部署数据库的校验值
+backend/migrations/*.sql -text
 backend/migrations/.frozen-sha256 text eol=lf

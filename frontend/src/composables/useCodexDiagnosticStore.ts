@@ -1,7 +1,6 @@
 import type {
   AccountDiagnosticRecord,
   CodexDiagnosticSwitchLog,
-  DiagnosticItemDetail,
   DiagnosticRunSummary,
 } from '@/api'
 import { ref } from 'vue'
@@ -9,7 +8,6 @@ import {
   clearCodexDiagnosticSwitchLogs,
   getCodexDiagnosticSchedule,
   reportCodexDiagnosticSchedule,
-  runCodexDiagnostic,
   updateCodexDiagnosticSchedule,
 } from '@/api'
 import { getNextCronRun, isValidCron } from '@/utils/cron'
@@ -179,27 +177,7 @@ function persistLastSummary() {
   }
 }
 
-function setLastSummary(summary: DiagnosticRunSummary | null) {
-  lastBatchSummary.value = summary
-  persistLastSummary()
-  if (summary) {
-    // 异步上报至服务端持久化
-    void Promise.resolve(
-      reportCodexDiagnosticSchedule({
-        summary,
-        records: [],
-      }),
-    ).catch((err) => {
-      console.debug('Failed to report diagnostic summary to server:', err)
-    })
-  }
-}
-
-function saveRecord(record: AccountDiagnosticRecord) {
-  saveRecords([record])
-}
-
-function saveRecords(records: AccountDiagnosticRecord[]) {
+function appendRecords(records: AccountDiagnosticRecord[]) {
   const next = { ...diagnosticHistory.value }
   for (const r of records) {
     const key = String(r.accountId)
@@ -212,6 +190,19 @@ function saveRecords(records: AccountDiagnosticRecord[]) {
   }
   diagnosticHistory.value = next
   persistHistory()
+}
+
+function setLastSummary(summary: DiagnosticRunSummary | null) {
+  lastBatchSummary.value = summary
+  persistLastSummary()
+}
+
+function saveRecord(record: AccountDiagnosticRecord) {
+  saveRecords([record])
+}
+
+function saveRecords(records: AccountDiagnosticRecord[]) {
+  appendRecords(records)
 
   // 异步上报检测记录至服务端
   if (records.length > 0) {
@@ -220,6 +211,22 @@ function saveRecords(records: AccountDiagnosticRecord[]) {
     })).catch((err) => {
       console.debug('Failed to report diagnostic records to server:', err)
     })
+  }
+}
+
+async function reportBatchResult(
+  summary: DiagnosticRunSummary,
+  records: AccountDiagnosticRecord[],
+) {
+  appendRecords(records)
+  lastBatchSummary.value = summary
+  persistLastSummary()
+
+  try {
+    await reportCodexDiagnosticSchedule({ summary, records })
+  }
+  catch (err) {
+    console.debug('Failed to report diagnostic batch to server:', err)
   }
 }
 
@@ -344,105 +351,6 @@ function getGlobalNextRunTimeText(): string | null {
   const month = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${month}-${day} ${hours}:${mins}:${secs}`
-}
-
-async function executeScheduledRun() {
-  if (isExecutingScheduledCheck.value || !scheduleConfig.value.enabled)
-    return
-  const accountIds = scheduleConfig.value.targetAccountIds
-  const models = scheduleConfig.value.targetModels
-  if (accountIds.length === 0 || models.length === 0)
-    return
-
-  isExecutingScheduledCheck.value = true
-  const maxThreads = Math.max(1, Math.min(10, scheduleConfig.value.concurrency || 3))
-  let currentIndex = 0
-  const updatedRecords: AccountDiagnosticRecord[] = []
-
-  async function processAccount(accId: number | string) {
-    const items: DiagnosticItemDetail[] = []
-    for (const model of models) {
-      try {
-        const data = await runCodexDiagnostic(accId, [model])
-        const res = data.items?.find(it => it.model === model)
-        if (res) {
-          items.push({
-            model,
-            status: res.status,
-            predicted_model: res.predicted_model,
-            probability: res.probability,
-            reason: res.reason,
-            error_message: res.error_message,
-            http_status: res.http_status,
-            prompt: res.prompt,
-            response: res.response,
-          })
-        }
-        else {
-          items.push({ model, status: 'failed', reason: 'missing_result', error_message: '接口未返回对应模型的检测结果' })
-        }
-      }
-      catch (err: any) {
-        items.push({ model, status: 'failed', reason: 'request', error_message: err?.message || '请求异常失败' })
-      }
-    }
-
-    let verdict: AccountDiagnosticRecord['verdict'] = 'normal'
-    if (items.some(it => it.status === 'degraded')) {
-      verdict = 'degraded'
-    }
-    else if (items.some(it => it.status === 'uncertain')) {
-      verdict = 'uncertain'
-    }
-    else if (items.every(it => it.status === 'normal')) {
-      verdict = 'normal'
-    }
-    else {
-      verdict = 'failed'
-    }
-
-    updatedRecords.push({
-      accountId: accId,
-      verdict,
-      checkedAt: new Date().toISOString(),
-      items,
-    })
-  }
-
-  async function worker() {
-    while (currentIndex < accountIds.length) {
-      const idx = currentIndex++
-      const accId = accountIds[idx]
-      if (accId) {
-        await processAccount(accId)
-      }
-    }
-  }
-
-  try {
-    const workers = Array.from({ length: maxThreads }, () => worker())
-    await Promise.all(workers)
-    saveRecords(updatedRecords)
-    const summary: DiagnosticRunSummary = {
-      checked_at: new Date().toISOString(),
-      total: accountIds.length,
-      normal: updatedRecords.filter(r => r.verdict === 'normal').length,
-      degraded: updatedRecords.filter(r => r.verdict === 'degraded').length,
-      uncertain: updatedRecords.filter(r => r.verdict === 'uncertain').length,
-      failed: updatedRecords.filter(r => r.verdict === 'failed' || r.verdict === 'stopped').length,
-      untested: Math.max(0, accountIds.length - updatedRecords.length),
-      degraded_account_ids: updatedRecords.filter(r => r.verdict === 'degraded').map(r => r.accountId),
-    }
-    setLastSummary(summary)
-  }
-  catch (err) {
-    console.error('Scheduled codex diagnostic run error:', err)
-  }
-  finally {
-    isExecutingScheduledCheck.value = false
-    scheduleConfig.value.nextRunAt = calculateNextRunAt(scheduleConfig.value.cronExpression)
-    persistSchedule()
-  }
 }
 
 function getScheduleTargetSummary(): DiagnosticRunSummary | null {
@@ -583,8 +491,10 @@ function checkHeartbeat() {
     return
   }
 
-  if (nowTimestamp.value >= scheduleConfig.value.nextRunAt && !isExecutingScheduledCheck.value) {
-    void executeScheduledRun()
+  // 定时任务由服务端后台统一定时调度执行，避免浏览器标签页重复执行探测
+  // 到期后若超过 5 秒未拉取，主动从服务端拉取一次最新检测结果
+  if (nowTimestamp.value >= scheduleConfig.value.nextRunAt && nowTimestamp.value - lastServerSyncTime > 5000) {
+    void syncFromServer()
   }
 }
 
@@ -697,6 +607,7 @@ export function useCodexDiagnosticStore() {
     clearSwitchLogs,
     saveRecord,
     saveRecords,
+    reportBatchResult,
     getRecord,
     getRecordHistory,
     getRecentDiagnosticBars,

@@ -109,7 +109,7 @@ function connectionLogClass(tone: string) {
             :empty-text="t('accounts.connectionTest.noModels')"
           />
           <div class="mt-3 grid gap-1.5">
-            <span class="text-cp-sm font-heavy text-cp-text-quaternary">
+            <span class="text-z-sm font-heavy text-z-text-quaternary">
               {{ t('accounts.connectionTest.requestContent') }}
             </span>
             <ZTextarea

@@ -323,9 +323,9 @@ function statusBadgeClass(status: string) {
     case 'uncertain':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     case 'running':
-      return 'bg-cp-primary-container text-cp-primary border-cp-primary/30'
+      return 'bg-z-primary-container text-z-primary-on-container border-z-primary-border'
     case 'pending':
-      return 'bg-cp-surface-tertiary text-cp-text-secondary border-cp-border'
+      return 'bg-z-fill-tertiary text-z-text-secondary border-z-border'
     default:
       return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
   }
@@ -340,22 +340,22 @@ function statusBadgeClass(status: string) {
     width="54rem"
   >
     <!-- 头部阶段切换 -->
-    <div class="mb-4 flex items-center justify-between border-b border-cp-border pb-3">
+    <div class="mb-4 flex items-center justify-between border-b border-z-border pb-3">
       <div class="flex items-center gap-2 text-xs">
         <button
           type="button"
-          class="rounded px-2.5 py-1 font-medium transition focus:outline-none"
-          :class="stage === 'setup' ? 'bg-cp-primary text-white' : 'text-cp-text-secondary hover:text-cp-text-primary'"
+          class="rounded px-2.5 py-1 font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="stage === 'setup' ? 'bg-z-primary text-z-text-light-solid' : 'text-z-text-secondary hover:bg-z-bg-text-hover hover:text-z-text'"
           :disabled="diagnosing"
           @click="stage = 'setup'"
         >
           1 · {{ t('accounts.diagnostic.singleModal.settings') }}
         </button>
-        <span class="text-cp-text-quaternary">/</span>
+        <span class="text-z-text-quaternary">/</span>
         <button
           type="button"
-          class="rounded px-2.5 py-1 font-medium transition focus:outline-none"
-          :class="stage === 'results' ? 'bg-cp-primary text-white' : 'text-cp-text-secondary hover:text-cp-text-primary'"
+          class="rounded px-2.5 py-1 font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="stage === 'results' ? 'bg-z-primary text-z-text-light-solid' : 'text-z-text-secondary hover:bg-z-bg-text-hover hover:text-z-text'"
           :disabled="entries.length === 0"
           @click="stage = 'results'"
         >
@@ -363,42 +363,42 @@ function statusBadgeClass(status: string) {
         </button>
       </div>
 
-      <span v-if="account" class="text-xs font-mono text-cp-text-tertiary">
+      <span v-if="account" class="text-xs font-mono text-z-text-tertiary">
         ID: {{ account.id }}
       </span>
     </div>
 
     <!-- 阶段 1: 设置与模型选择 -->
     <div v-if="stage === 'setup'" class="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
-      <div class="flex flex-col gap-3 rounded-lg border border-cp-border bg-cp-surface-secondary/50 p-3.5 text-xs text-cp-text-secondary">
-        <div class="flex items-center gap-1.5 font-semibold text-cp-text-primary">
-          <Info class="size-4 text-cp-primary" />
+      <div class="flex flex-col gap-3 rounded-lg border border-z-border bg-z-fill-quaternary p-3.5 text-xs text-z-text-secondary">
+        <div class="flex items-center gap-1.5 font-semibold text-z-text">
+          <Info class="size-4 text-z-primary" />
           {{ t('accounts.diagnostic.singleModal.settings') }}
         </div>
         <p class="leading-relaxed">
           {{ t('accounts.diagnostic.singleModal.nativeHint') }}
         </p>
-        <p class="leading-relaxed text-cp-text-tertiary">
+        <p class="leading-relaxed text-z-text-tertiary">
           {{ t('accounts.diagnostic.singleModal.modelHint') }}
         </p>
       </div>
 
       <div>
         <div class="mb-2 flex items-center justify-between">
-          <span class="text-xs font-semibold text-cp-text-primary">
+          <span class="text-xs font-semibold text-z-text">
             {{ t('accounts.diagnostic.singleModal.chooseModels') }}
           </span>
           <div class="flex items-center gap-2.5">
             <button
               type="button"
-              class="inline-flex items-center gap-1 text-xs text-cp-link hover:underline disabled:opacity-40"
+              class="inline-flex items-center gap-1 text-xs text-z-link hover:underline disabled:opacity-40"
               :disabled="loadingModels || diagnosing"
               @click="loadModels(true)"
             >
               <RotateCcw class="size-3" :class="{ 'animate-spin': loadingModels }" />
               <span>刷新</span>
             </button>
-            <span class="text-xs font-medium text-cp-primary">
+            <span class="text-xs font-medium text-z-primary-text">
               {{ t('accounts.diagnostic.singleModal.selected', { count: selectedModels.length }) }}
             </span>
           </div>
@@ -415,12 +415,12 @@ function statusBadgeClass(status: string) {
     <!-- 阶段 2: 结果展示与历史看板 -->
     <div v-else-if="stage === 'results'" class="flex flex-col gap-4">
       <!-- 历史检测看板（保留最近 100 次 Bar Flow） -->
-      <div v-if="historyRecords.length > 0" class="rounded-lg border border-cp-border bg-cp-surface-secondary/40 p-3">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-cp-border/60 pb-2 text-xs">
+      <div v-if="historyRecords.length > 0" class="rounded-lg border border-z-border bg-z-fill-quaternary p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-z-border-secondary pb-2 text-xs">
           <div class="flex items-center gap-2">
-            <BarChart2 class="size-3.5 text-cp-primary" />
-            <span class="font-semibold text-cp-text-primary">{{ t('accounts.diagnostic.singleModal.historyDiagram') }}</span>
-            <span class="text-[11px] text-cp-text-tertiary">({{ t('accounts.diagnostic.singleModal.historyRecent100', { count: historyRecords.length }) }})</span>
+            <BarChart2 class="size-3.5 text-z-primary" />
+            <span class="font-semibold text-z-text">{{ t('accounts.diagnostic.singleModal.historyDiagram') }}</span>
+            <span class="text-[11px] text-z-text-tertiary">({{ t('accounts.diagnostic.singleModal.historyRecent100', { count: historyRecords.length }) }})</span>
           </div>
 
           <div class="flex items-center gap-3 text-xs">
@@ -432,7 +432,7 @@ function statusBadgeClass(status: string) {
 
         <!-- 柱条序列 -->
         <div class="mt-2.5">
-          <div class="mb-1.5 flex items-center justify-between text-[11px] text-cp-text-secondary">
+          <div class="mb-1.5 flex items-center justify-between text-[11px] text-z-text-secondary">
             <span>{{ t('accounts.diagnostic.singleModal.clickBarHint') }}</span>
             <div v-if="activeRecord" class="flex items-center gap-1.5 font-mono">
               <span>{{ new Date(activeRecord.checkedAt).toLocaleTimeString() }}</span>
@@ -457,7 +457,7 @@ function statusBadgeClass(status: string) {
                 class="inline-block h-6 w-2 rounded-xs shadow-xs transition duration-150 group-hover:scale-125"
                 :class="[
                   barToneClass(rec.verdict),
-                  activeRecord?.checkedAt === rec.checkedAt ? 'ring-2 ring-cp-primary ring-offset-1 scale-110' : '',
+                  activeRecord?.checkedAt === rec.checkedAt ? 'ring-2 ring-z-primary ring-offset-1 scale-110' : '',
                 ]"
               />
             </button>
@@ -468,16 +468,16 @@ function statusBadgeClass(status: string) {
       <!-- 进度条 -->
       <div v-if="diagnosing" class="flex flex-col gap-1.5">
         <div class="flex items-center justify-between text-xs">
-          <span class="text-cp-primary font-medium animate-pulse">
+          <span class="text-z-primary-text font-medium animate-pulse">
             {{ currentRunningModel ? `正在检测 ${currentRunningModel}…` : t('accounts.diagnostic.singleModal.runningTitle') }}
           </span>
-          <span class="font-mono text-cp-text-tertiary">
+          <span class="font-mono text-z-text-tertiary">
             {{ completedCount }} / {{ entries.length }}
           </span>
         </div>
-        <div class="h-1.5 w-full overflow-hidden rounded-full bg-cp-surface-tertiary">
+        <div class="h-1.5 w-full overflow-hidden rounded-full bg-z-fill-tertiary">
           <div
-            class="h-full bg-cp-primary transition-all duration-300"
+            class="h-full bg-z-primary transition-all duration-300"
             :style="{ width: `${entries.length > 0 ? (completedCount / entries.length) * 100 : 0}%` }"
           />
         </div>
@@ -488,17 +488,17 @@ function statusBadgeClass(status: string) {
         <div
           v-for="entry in entries"
           :key="entry.model"
-          class="rounded-lg border border-cp-border bg-cp-surface p-3 transition"
+          class="rounded-lg border border-z-border bg-z-bg-container p-3 transition"
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <CheckCircle2 v-if="entry.status === 'normal'" class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <AlertCircle v-else-if="entry.status === 'degraded'" class="size-4 shrink-0 text-red-600 dark:text-red-400" />
               <AlertTriangle v-else-if="entry.status === 'uncertain'" class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <RotateCcw v-else-if="entry.status === 'running'" class="size-4 shrink-0 text-cp-primary animate-spin" />
+              <RotateCcw v-else-if="entry.status === 'running'" class="size-4 shrink-0 text-z-primary animate-spin" />
               <XCircle v-else class="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
 
-              <span class="font-mono text-xs font-semibold text-cp-text-primary truncate">
+              <span class="font-mono text-xs font-semibold text-z-text truncate">
                 {{ entry.model }}
               </span>
             </div>
@@ -514,7 +514,7 @@ function statusBadgeClass(status: string) {
               <button
                 v-if="entry.result"
                 type="button"
-                class="text-cp-text-tertiary hover:text-cp-text-primary p-0.5"
+                class="text-z-text-tertiary hover:text-z-text p-0.5"
                 @click="entry.expanded = !entry.expanded"
               >
                 <ChevronDown class="size-4 transition-transform" :class="entry.expanded ? 'rotate-180' : ''" />
@@ -525,57 +525,57 @@ function statusBadgeClass(status: string) {
           <!-- 展开详情面板 -->
           <div
             v-if="entry.result && entry.expanded"
-            class="mt-2.5 grid gap-2 border-t border-cp-border/60 pt-2.5 text-xs text-cp-text-secondary sm:grid-cols-2"
+            class="mt-2.5 grid gap-2 border-t border-z-border-secondary pt-2.5 text-xs text-z-text-secondary sm:grid-cols-2"
           >
             <div v-if="entry.result.predicted_model">
-              <span class="text-cp-text-tertiary">{{ t('accounts.diagnostic.singleModal.prediction') }}:</span>
-              <span class="ml-1.5 font-mono text-cp-text-primary">{{ entry.result.predicted_model }}</span>
+              <span class="text-z-text-tertiary">{{ t('accounts.diagnostic.singleModal.prediction') }}:</span>
+              <span class="ml-1.5 font-mono text-z-text">{{ entry.result.predicted_model }}</span>
             </div>
             <div v-if="entry.result.probability != null">
-              <span class="text-cp-text-tertiary">{{ t('accounts.diagnostic.singleModal.probability') }}:</span>
-              <span class="ml-1.5 font-mono font-medium text-cp-text-primary">{{ (entry.result.probability * 100).toFixed(1) }}%</span>
+              <span class="text-z-text-tertiary">{{ t('accounts.diagnostic.singleModal.probability') }}:</span>
+              <span class="ml-1.5 font-mono font-medium text-z-text">{{ (entry.result.probability * 100).toFixed(1) }}%</span>
             </div>
             <div v-if="entry.result.reason" class="sm:col-span-2">
-              <span class="text-cp-text-tertiary">{{ t('accounts.diagnostic.singleModal.reason') }}:</span>
-              <p class="mt-0.5 font-mono text-[11px] text-cp-text-primary leading-relaxed break-words">
+              <span class="text-z-text-tertiary">{{ t('accounts.diagnostic.singleModal.reason') }}:</span>
+              <p class="mt-0.5 font-mono text-[11px] text-z-text leading-relaxed break-words">
                 {{ entry.result.reason }}
               </p>
             </div>
             <div v-if="entry.result.error_message" class="sm:col-span-2">
-              <span class="text-cp-text-tertiary">{{ t('accounts.diagnostic.singleModal.errorMessage') }}:</span>
+              <span class="text-z-text-tertiary">{{ t('accounts.diagnostic.singleModal.errorMessage') }}:</span>
               <p class="mt-0.5 rounded bg-red-50 p-2 font-mono text-[11px] text-red-700 dark:bg-red-950/30 dark:text-red-300 leading-relaxed break-all">
                 {{ entry.result.error_message }}
               </p>
             </div>
             <div v-if="entry.result.http_status" class="sm:col-span-2">
-              <span class="text-cp-text-tertiary">{{ t('accounts.diagnostic.singleModal.httpStatus') }}:</span>
-              <span class="ml-1.5 font-mono text-cp-text-primary">HTTP {{ entry.result.http_status }}</span>
+              <span class="text-z-text-tertiary">{{ t('accounts.diagnostic.singleModal.httpStatus') }}:</span>
+              <span class="ml-1.5 font-mono text-z-text">HTTP {{ entry.result.http_status }}</span>
             </div>
 
             <!-- 详细输入 Prompt -->
             <div v-if="entry.result.prompt" class="sm:col-span-2 mt-1">
               <div class="flex items-center justify-between mb-1">
-                <span class="text-cp-text-tertiary font-medium">输入内容 (Prompt)</span>
+                <span class="text-z-text-tertiary font-medium">输入内容 (Prompt)</span>
                 <button
                   type="button"
-                  class="inline-flex items-center gap-1 text-[11px] text-cp-link hover:underline"
+                  class="inline-flex items-center gap-1 text-[11px] text-z-link hover:underline"
                   @click="copyTextContent(entry.result.prompt, '输入内容已复制')"
                 >
                   <Copy class="size-3" />
                   <span>复制</span>
                 </button>
               </div>
-              <pre class="rounded border border-cp-border bg-cp-surface-secondary/70 p-2 font-mono text-[11px] text-cp-text-primary leading-relaxed whitespace-pre-wrap break-all max-h-36 overflow-y-auto select-text">{{ entry.result.prompt }}</pre>
+              <pre class="rounded border border-z-border bg-z-fill-quaternary p-2 font-mono text-[11px] text-z-text leading-relaxed whitespace-pre-wrap break-all max-h-36 overflow-y-auto select-text">{{ entry.result.prompt }}</pre>
             </div>
 
             <!-- 详细输出 Response -->
             <div v-if="entry.result.response || entry.result.error_message" class="sm:col-span-2 mt-1">
               <div class="flex items-center justify-between mb-1">
-                <span class="text-cp-text-tertiary font-medium">模型输出 (Response)</span>
+                <span class="text-z-text-tertiary font-medium">模型输出 (Response)</span>
                 <button
                   v-if="entry.result.response"
                   type="button"
-                  class="inline-flex items-center gap-1 text-[11px] text-cp-link hover:underline"
+                  class="inline-flex items-center gap-1 text-[11px] text-z-link hover:underline"
                   @click="copyTextContent(entry.result.response, '输出内容已复制')"
                 >
                   <Copy class="size-3" />
@@ -584,9 +584,9 @@ function statusBadgeClass(status: string) {
               </div>
               <pre
                 v-if="entry.result.response"
-                class="rounded border border-cp-border bg-cp-surface-secondary/70 p-2 font-mono text-[11px] text-cp-text-primary leading-relaxed whitespace-pre-wrap break-all max-h-48 overflow-y-auto select-text"
+                class="rounded border border-z-border bg-z-fill-quaternary p-2 font-mono text-[11px] text-z-text leading-relaxed whitespace-pre-wrap break-all max-h-48 overflow-y-auto select-text"
               >{{ entry.result.response }}</pre>
-              <div v-else class="text-[11px] text-cp-text-quaternary italic py-1">
+              <div v-else class="text-[11px] text-z-text-quaternary italic py-1">
                 (无输出内容)
               </div>
             </div>
@@ -594,16 +594,16 @@ function statusBadgeClass(status: string) {
         </div>
       </div>
 
-      <div v-else class="flex flex-col items-center justify-center rounded-lg border border-dashed border-cp-border bg-cp-surface-secondary/40 px-4 py-12 text-center">
-        <Info class="mb-2 size-8 text-cp-text-quaternary" />
-        <p class="m-0 text-sm font-medium text-cp-text-secondary">暂无检测结果</p>
-        <p class="mt-1 text-xs text-cp-text-tertiary">请返回检测设置并选择模型后开始检测</p>
+      <div v-else class="flex flex-col items-center justify-center rounded-lg border border-dashed border-z-border bg-z-fill-quaternary px-4 py-12 text-center">
+        <Info class="mb-2 size-8 text-z-text-quaternary" />
+        <p class="m-0 text-sm font-medium text-z-text-secondary">暂无检测结果</p>
+        <p class="mt-1 text-xs text-z-text-tertiary">请返回检测设置并选择模型后开始检测</p>
       </div>
     </div>
 
     <template #footer>
       <div class="flex w-full items-center justify-between">
-        <span class="text-xs text-cp-text-tertiary">
+        <span class="text-xs text-z-text-tertiary">
           {{ stage === 'setup' ? t('accounts.diagnostic.singleModal.modelHint') : '' }}
         </span>
 

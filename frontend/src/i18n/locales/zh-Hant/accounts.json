@@ -11,11 +11,11 @@
       "empty": "沒有已觀測的額度桶",
       "invalid": "請輸入 1～100 的整數，留空表示不限制",
       "limit": "排程上限",
-      "warmup": "預熱",
+      "warmup": "重置預熱",
       "model": "預熱模型",
       "modelPlaceholder": "選擇模型",
       "invalidModel": "請輸入有效的預熱模型 ID",
-      "subtitle": "設定額度上限與重置後預熱"
+      "subtitle": "設定額度上限與重置預熱"
     },
     "quota": {
       "general": "通用額度",
@@ -128,7 +128,6 @@
         "failed": "測試連接失敗",
         "modelRequired": "未選擇模型",
         "browserUnsupported": "當前瀏覽器不支持連接測試",
-        "missingCompletion": "測試連接未返回完成事件",
         "invalidResponse": "測試響應解析失敗",
         "disconnected": "測試連接已斷開"
       },
@@ -233,6 +232,7 @@
       "searchOrAddModels": "搜索或添加模型",
       "searchOrEnterId": "搜索模型或輸入完整 ID",
       "addModel": "添加模型",
+      "addImageModels": "加入常用 OpenAI 圖像生成模型",
       "customModels": "自定義",
       "availableModels": "可選模型",
       "upstreamCatalog": "上游目錄",
@@ -328,7 +328,7 @@
       "resetRefreshFailed": "額度已重置，但最新額度加載失敗：{value}",
       "statusRestored": "賬號狀態已恢復",
       "staleAccount": "賬號 {id} 的頁面數據已失效，請重新選擇",
-      "unsupportedProvider": "不支持的 Provider：{provider}"
+      "deletionResultUnknown": "刪除結果未知，請核對賬號列表"
     },
     "usage": {
       "call": "調用",
@@ -654,6 +654,7 @@
       "invalidCredentials": "憑據無效",
       "accountUnavailable": "賬號不可用或已被封禁",
       "count": "賬號數",
+      "proxy": "代理",
       "resetRemaining": "重置剩餘時間",
       "recentStats": "近{minutes}分鐘統計"
     },
@@ -691,6 +692,7 @@
         "summaryAbnormal": "{count} 個異常",
         "configure": "調度設置",
         "runNow": "立即全量檢測",
+        "stopSuccess": "定時檢測任務已停止",
         "switchLogs": "流轉記錄",
         "switchLogsCount": "流轉記錄 ({count})"
       },
@@ -778,7 +780,11 @@
         "colFromGroup": "原分組",
         "colToGroup": "目標分組",
         "colVerdict": "判定結果",
-        "colTime": "流轉時間"
+        "colTime": "流轉時間",
+        "resultAccount": "賬號名",
+        "resultNotes": "備註",
+        "resultDetails": "檢測結果",
+        "resultPrediction": "預測 {model}"
       }
     },
     "page": {
@@ -825,6 +831,16 @@
       "morePlans": "查看其餘 {count} 種套餐",
       "nodeQuota": "節點額度",
       "quota": "上游額度"
+    },
+    "recentStats": {
+      "columnLabel": "近{minutes}分鐘統計",
+      "filterLabel": "統計窗口",
+      "minuteUnit": "分鐘",
+      "errorCount": "錯誤次數",
+      "requestCount": "請求數",
+      "tokens": "token",
+      "avgFirstTokenMs": "平均首字延遲",
+      "cacheRate": "快取率"
     }
   }
 }

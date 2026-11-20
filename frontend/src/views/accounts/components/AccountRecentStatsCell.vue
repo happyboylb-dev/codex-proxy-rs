@@ -37,26 +37,26 @@ const cacheRateDisplay = computed(() => {
 </script>
 
 <template>
-  <div class="flex flex-col justify-center gap-0.5 font-mono text-cp-xs tabular-nums leading-tight whitespace-nowrap">
+  <div class="flex flex-col justify-center gap-0.5 font-mono text-z-xs tabular-nums leading-tight whitespace-nowrap">
     <div class="flex items-center">
-      <span class="text-cp-text-secondary">{{ t('accounts.recentStats.errorCount') }}：</span>
-      <span :class="hasErrors ? 'font-semibold text-cp-danger' : 'text-cp-text'">{{ errorDisplay }}</span>
+      <span class="text-z-text-secondary">{{ t('accounts.recentStats.errorCount') }}：</span>
+      <span :class="hasErrors ? 'font-semibold text-z-error-text' : 'text-z-text'">{{ errorDisplay }}</span>
     </div>
     <div class="flex items-center">
-      <span class="text-cp-text-secondary">{{ t('accounts.recentStats.requestCount') }}：</span>
-      <span class="text-cp-text">{{ requestDisplay }}</span>
+      <span class="text-z-text-secondary">{{ t('accounts.recentStats.requestCount') }}：</span>
+      <span class="text-z-text">{{ requestDisplay }}</span>
     </div>
     <div class="flex items-center">
-      <span class="text-cp-text-secondary">{{ t('accounts.recentStats.tokens') }}：</span>
-      <span class="text-cp-text">{{ tokenDisplay }}</span>
+      <span class="text-z-text-secondary">{{ t('accounts.recentStats.tokens') }}：</span>
+      <span class="text-z-text">{{ tokenDisplay }}</span>
     </div>
     <div class="flex items-center">
-      <span class="text-cp-text-secondary">{{ t('accounts.recentStats.avgFirstTokenMs') }}：</span>
-      <span class="text-cp-text">{{ avgFirstTokenMsDisplay }}</span>
+      <span class="text-z-text-secondary">{{ t('accounts.recentStats.avgFirstTokenMs') }}：</span>
+      <span class="text-z-text">{{ avgFirstTokenMsDisplay }}</span>
     </div>
     <div class="flex items-center">
-      <span class="text-cp-text-secondary">{{ t('accounts.recentStats.cacheRate') }}：</span>
-      <span class="text-cp-text">{{ cacheRateDisplay }}</span>
+      <span class="text-z-text-secondary">{{ t('accounts.recentStats.cacheRate') }}：</span>
+      <span class="text-z-text">{{ cacheRateDisplay }}</span>
     </div>
   </div>
 </template>

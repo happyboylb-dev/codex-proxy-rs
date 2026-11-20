@@ -47,7 +47,7 @@ function formatShortTime(isoStr?: string) {
 
 function barColorClass(slot: HistorySlot) {
   if (slot.isPlaceholder || !slot.record) {
-    return 'bg-cp-surface-tertiary/70 opacity-30 cursor-default'
+    return 'bg-z-fill-tertiary opacity-50 cursor-default'
   }
   switch (slot.record.verdict) {
     case 'normal':
@@ -86,7 +86,7 @@ function verdictToneBadgeClass(verdict?: string) {
 </script>
 
 <template>
-  <div v-if="!isEligible" class="text-cp-text-quaternary">
+  <div v-if="!isEligible" class="text-z-text-quaternary">
     —
   </div>
 
@@ -108,7 +108,7 @@ function verdictToneBadgeClass(verdict?: string) {
         </button>
 
         <span
-          class="text-[11px] font-mono text-cp-text-tertiary"
+          class="text-[11px] font-mono text-z-text-tertiary"
           :title="latestRecord.checkedAt"
         >
           {{ formatShortTime(latestRecord.checkedAt) }}
@@ -118,7 +118,7 @@ function verdictToneBadgeClass(verdict?: string) {
       <template v-else>
         <button
           type="button"
-          class="inline-flex items-center gap-1 text-xs font-medium text-cp-link hover:underline focus:outline-none"
+          class="inline-flex items-center gap-1 text-xs font-medium text-z-link hover:underline focus:outline-none"
           @click="emit('openDiagnostic', account)"
         >
           <Sparkles class="size-3.5" />

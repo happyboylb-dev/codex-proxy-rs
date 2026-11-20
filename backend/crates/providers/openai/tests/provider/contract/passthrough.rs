@@ -3,6 +3,45 @@
 use super::*;
 
 #[tokio::test]
+async fn websocket_body_fields_stay_in_the_body_when_using_http_upstream() {
+    let frame = r#"{"request_kind":"turn","tool_namespaces_info":{"workspace":{}}}"#;
+    let body = json!({
+        "model": "gpt-5.4", "input": "hello",
+        "client_metadata": {"x-codex-turn-metadata": frame},
+        "betaFeatures": "only-in-body", "includeTimingMetrics": "true"
+    });
+    let sent = capture_scoped_http_request(
+        "req_frame_only",
+        "acct_scope_same",
+        "acct_scope_same",
+        body.as_object().unwrap().clone(),
+        Map::from_iter([(
+            gateway_protocol::openai::WEBSOCKET_FRAME_CONTEXT_KEY.into(),
+            json!(true),
+        )]),
+    )
+    .await;
+    for header in [
+        "x-codex-turn-metadata",
+        "x-codex-beta-features",
+        "x-responsesapi-include-timing-metrics",
+    ] {
+        assert!(!sent.headers.contains_key(header), "{header}");
+    }
+    let sent_body = captured_request_body(&sent);
+    let sent_frame = sent_body["client_metadata"]["x-codex-turn-metadata"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(sent_frame).unwrap(),
+        serde_json::from_str::<Value>(frame).unwrap()
+    );
+    for key in ["betaFeatures", "includeTimingMetrics"] {
+        assert_eq!(sent_body[key], body[key]);
+    }
+}
+
+#[tokio::test]
 async fn responses_options_follow_the_selected_upstream_on_both_transports() {
     let oauth_omissions = json!({
         "frequency_penalty": 0, "presence_penalty": 0, "top_p": 1,
@@ -14,7 +53,8 @@ async fn responses_options_follow_the_selected_upstream_on_both_transports() {
         "model": "gpt-5.4", "input": "hello",
         "max_output_tokens": 1, "max_completion_tokens": 32, "max_tokens": 64,
         "stream_options": {"include_usage": true, "reasoning_summary_delivery": "sequential_cutoff"},
-        "client_metadata": {"user": "keep"},
+        "request_country": "US",
+        "client_metadata": {"user": "keep", "request_country": "US"},
         "tools": [{"type": "function", "name": "sample", "parameters": {
             "type": "object", "properties": {"top_p": {"type": "number"}}
         }}]
@@ -46,8 +86,102 @@ async fn responses_options_follow_the_selected_upstream_on_both_transports() {
                 );
             }
             assert_eq!(sent["client_metadata"]["user"], "keep");
+            assert_eq!(sent.get("request_country"), Some(&Value::Null));
+            assert_eq!(sent["client_metadata"]["request_country"], "US");
             assert_eq!(sent["tools"], body["tools"]);
         }
+    }
+}
+
+#[tokio::test]
+async fn request_country_modes_only_change_the_top_level_across_transports() {
+    use OpenAiRequestCountry::{Custom, Default, FollowLocation, Passthrough};
+    for (api_key, websocket, policy, input, expected) in [
+        (
+            false,
+            false,
+            Default {},
+            Some(json!("CA")),
+            Some(Value::Null),
+        ),
+        (true, true, Default {}, None, Some(Value::Null)),
+        (false, true, Passthrough {}, None, None),
+        (
+            true,
+            false,
+            Passthrough {},
+            Some(Value::Null),
+            Some(Value::Null),
+        ),
+        (
+            false,
+            false,
+            Passthrough {},
+            Some(json!("CA")),
+            Some(json!("CA")),
+        ),
+        (
+            true,
+            true,
+            FollowLocation {},
+            Some(json!("CA")),
+            Some(json!("NZ")),
+        ),
+        (
+            true,
+            false,
+            Custom {
+                country: "JP".into(),
+            },
+            None,
+            Some(json!("JP")),
+        ),
+        (
+            false,
+            true,
+            Custom {
+                country: "JP".into(),
+            },
+            Some(Value::Null),
+            Some(json!("JP")),
+        ),
+    ] {
+        let location = global_request_location();
+        let mut body = json!({
+            "model": "gpt-5.4",
+            "input": "hello",
+            "client_metadata": {"request_country":"business"},
+            "tools": [{"type":"web_search"}],
+        });
+        if let Some(input) = input {
+            body["request_country"] = input;
+        }
+        let sent = capture_downstream_with_country(
+            body,
+            api_key,
+            websocket,
+            false,
+            Some(location.clone()),
+            policy,
+        )
+        .await;
+        assert_eq!(sent.get("request_country"), expected.as_ref());
+        assert_eq!(
+            sent.pointer("/client_metadata/request_country"),
+            Some(&json!("business"))
+        );
+        assert_eq!(
+            sent.pointer("/tools/0/user_location/country"),
+            Some(&json!(location.country))
+        );
+        assert_eq!(
+            sent.pointer("/tools/0/user_location/city"),
+            Some(&json!(location.city))
+        );
+        assert_eq!(
+            sent.pointer("/tools/0/user_location/timezone"),
+            Some(&json!(location.timezone.name()))
+        );
     }
 }
 

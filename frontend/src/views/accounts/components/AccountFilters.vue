@@ -46,7 +46,7 @@ const groupOptions = computed(() => [
     value: 'all',
   },
   {
-    label: t('accounts.filters.ungrouped'),
+    label: t('accounts.filters.ungroupedAccounts'),
     value: 'ungrouped',
   },
   ...props.groups.map(group => ({
@@ -63,7 +63,8 @@ const groupOptions = computed(() => [
     >
       <ZInput
         v-model="search"
-        :placeholder="t('accounts.filters.searchPlaceholder')"
+        :aria-label="t('accounts.filters.searchLabel')"
+        :placeholder="t('accounts.filters.searchLabel')"
         clearable
         class="col-span-2 w-full sm:col-span-1 xl:w-56 xl:shrink-0"
       >
@@ -90,7 +91,7 @@ const groupOptions = computed(() => [
         class="col-span-2 w-full sm:col-span-1 xl:w-auto xl:shrink-0"
       />
 
-      <div class="flex items-center gap-1.5 text-cp-xs text-cp-text-secondary shrink-0">
+      <div class="flex items-center gap-1.5 text-z-xs text-z-text-secondary shrink-0">
         <span class="whitespace-nowrap">{{ t('accounts.recentStats.filterLabel') }}</span>
         <ZInputNumber
           v-model="recentMinutes"
@@ -153,7 +154,7 @@ const groupOptions = computed(() => [
               @click="(close(), emit('testSelected'))"
             >
               <template #icon>
-                <Wifi class="size-3.5 text-cp-text-quaternary" />
+                <Wifi class="size-3.5 text-z-text-quaternary" />
               </template>
               {{ t('accounts.filters.testSelected', { count: selectedCount }) }}
             </ZMenuItem>

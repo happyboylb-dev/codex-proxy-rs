@@ -3,19 +3,13 @@ import { CheckCircle2, Clock3, Wifi, XCircle } from '@lucide/vue'
 import { useEventSource } from '@vueuse/core'
 
 import { clamp } from 'es-toolkit'
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { getAccountModels, refreshAccountModels } from '@/api'
 import { API_BASE_URL } from '@/api/constants'
-import { useIdSet } from '@/composables/useIdSet'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/utils/notification'
-import { errorMessage, withMinimumDuration } from '@/utils/operation'
-
-interface ConnectionTestRun {
-  accountId: string
-  resolve: () => void
-}
+import { errorMessage } from '@/utils/operation'
 
 interface BatchConnectionTestState {
   account: Account
@@ -206,7 +200,6 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   const connectionTestStartedAt = shallowRef('')
   const connectionTestFinishedAt = shallowRef('')
   const connectionTestDurationMs = shallowRef<number | null>(null)
-  const testingConnections = useIdSet<string>()
   const modelsRequest = useRequestState()
   const modelsRequestMode = shallowRef<'load' | 'refresh'>('load')
   const loadingConnectionTestModels = computed(() => modelsRequest.loading.value && modelsRequestMode.value === 'load')
@@ -234,8 +227,8 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   })
 
   let connectionTestStartedAtMs = 0
-  let connectionTestRun: ConnectionTestRun | undefined
   const batchConnectionTestRuns = new Map<string, { source: EventSource, resolve: () => void }>()
+  const testingAccountId = computed(() => connectionTestEventSource.value ? testingAccount.value?.id : undefined)
 
   const connectionTestStatusView = computed(() => {
     if (connectionTestStatus.value === 'running') {
@@ -275,7 +268,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   })
 
   function openConnectionTest(account: Account) {
-    abortConnectionTest()
+    closeConnectionTestEventSource()
     testingAccount.value = account
     connectionTestSelectedModel.value = ''
     connectionTestInputText.value = 'hi'
@@ -505,21 +498,11 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     )
   }
 
-  function clearConnectionTestRun() {
-    const run = connectionTestRun
-    connectionTestRun = undefined
-    closeConnectionTestEventSource()
-    if (run) {
-      testingConnections.remove(run.accountId)
-      run.resolve()
-    }
-  }
-
   function failConnectionTest(message = t('accounts.connectionTest.errors.failed')) {
     if (connectionTestStatus.value === 'running') {
       recordConnectionTestFailure('failure', t('accounts.connectionTest.failed'), message)
     }
-    clearConnectionTestRun()
+    closeConnectionTestEventSource()
   }
 
   function recordConnectionTestFailure(
@@ -573,7 +556,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
           event,
         )
       }
-      clearConnectionTestRun()
+      closeConnectionTestEventSource()
       void options.reload()
       return
     }
@@ -585,25 +568,23 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
         connectionTestFailureDiagnostics(event),
         event,
       )
-      clearConnectionTestRun()
+      closeConnectionTestEventSource()
       void options.reload()
     }
   }
 
   function abortBatchConnectionTests() {
-    for (const [accountId, run] of batchConnectionTestRuns) {
+    for (const [, run] of batchConnectionTestRuns) {
       run.source.close()
       run.resolve()
-      testingConnections.remove(accountId)
     }
     batchConnectionTestRuns.clear()
   }
 
   function abortConnectionTest() {
-    clearConnectionTestRun()
+    closeConnectionTestEventSource()
     abortBatchConnectionTests()
   }
-
   async function loadConnectionTestModels(account = testingAccount.value, refresh = false) {
     if (!account?.id || !showConnectionTestModal.value || account.id !== testingAccount.value?.id)
       return
@@ -661,57 +642,30 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     await loadConnectionTestModels(account, true)
   }
 
-  async function runConnectionTest(account: Account, inputText: string) {
-    if (!account?.id)
+  function runConnectionTest(account: Account, inputText: string) {
+    if (!account?.id || connectionTestEventSource.value)
       return
     if (!connectionTestSelectedModel.value) {
       connectionTestError.value = t('accounts.connectionTest.errors.modelRequired')
       return
     }
-    if (testingConnections.has(account.id))
-      return
-    abortConnectionTest()
+    resetConnectionTest()
     connectionTestStatus.value = 'running'
-    connectionTestModel.value = ''
-    connectionTestContent.value = ''
-    connectionTestLogs.value = []
-    connectionTestError.value = ''
-    connectionTestDurationMs.value = null
     connectionTestModel.value = connectionTestSelectedModel.value
     connectionTestStartedAtMs = performance.now()
-    connectionTestStartedAt.value = ''
-    connectionTestFinishedAt.value = ''
-    testingConnections.add(account.id)
+    const params = new URLSearchParams({
+      accountId: account.id,
+      modelId: connectionTestModel.value,
+      inputText,
+    })
+    connectionTestStreamUrl.value = `${API_BASE_URL}/api/admin/accounts/connection-test?${params}`
     try {
-      await withMinimumDuration(
-        () =>
-          new Promise<void>((resolve) => {
-            connectionTestRun = {
-              accountId: account.id,
-              resolve,
-            }
-            const params = new URLSearchParams({
-              accountId: account.id,
-              modelId: connectionTestSelectedModel.value,
-              inputText,
-            })
-            connectionTestStreamUrl.value
-              = `${API_BASE_URL}/api/admin/accounts/connection-test?${params}`
-            openConnectionTestEventSource()
-            if (!connectionTestEventSource.value)
-              failConnectionTest(t('accounts.connectionTest.errors.browserUnsupported'))
-          }),
-      )
-      if (connectionTestStatus.value === 'running') {
-        recordConnectionTestFailure('failure', t('accounts.connectionTest.failed'), t('accounts.connectionTest.errors.missingCompletion'))
-      }
+      openConnectionTestEventSource()
+      if (!connectionTestEventSource.value)
+        failConnectionTest(t('accounts.connectionTest.errors.browserUnsupported'))
     }
     catch (error: unknown) {
-      recordConnectionTestFailure('failure', t('accounts.connectionTest.failed'), errorMessage(error, t('accounts.connectionTest.errors.failed')))
-    }
-    finally {
-      clearConnectionTestRun()
-      saveBatchResult(account.id)
+      failConnectionTest(errorMessage(error, t('accounts.connectionTest.errors.failed')))
     }
   }
 
@@ -728,109 +682,105 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       durationMs: null,
       startedAtMs: performance.now(),
     }
-    testingConnections.add(account.id)
     syncBatchConnectionTestState(state)
 
     try {
-      await withMinimumDuration(
-        () => new Promise<void>((resolve) => {
-          let settled = false
-          const settle = () => {
-            if (settled)
-              return
-            settled = true
-            state.source?.close()
-            batchConnectionTestRuns.delete(account.id)
-            testingConnections.remove(account.id)
-            if (state.status !== 'idle' && state.status !== 'running') {
-              connectionTestBatchResults.value = {
-                ...connectionTestBatchResults.value,
-                [account.id]: snapshotBatchConnectionTest(state),
-              }
-            }
-            syncBatchConnectionTestState(state)
-            resolve()
-          }
-          const fail = (
-            message: string,
-            event?: ConnectionTestTimestamp,
-            detail?: unknown,
-            label = t('accounts.connectionTest.failed'),
-          ) => {
-            state.error = message
-            setBatchConnectionTestLog(state, 'failure', `${label}：${message}`, 'danger', detail, event)
-            finishBatchConnectionTest(state, 'error', event)
-            settle()
-          }
-          if (typeof EventSource === 'undefined') {
-            fail(t('accounts.connectionTest.errors.browserUnsupported'))
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const settle = () => {
+          if (settled)
             return
+          settled = true
+          state.source?.close()
+          batchConnectionTestRuns.delete(account.id)
+          if (state.status !== 'idle' && state.status !== 'running') {
+            connectionTestBatchResults.value = {
+              ...connectionTestBatchResults.value,
+              [account.id]: snapshotBatchConnectionTest(state),
+            }
           }
-          const params = new URLSearchParams({
-            accountId: account.id,
-            modelId: model,
-            inputText,
-          })
-          const source = new EventSource(
-            `${API_BASE_URL}/api/admin/accounts/connection-test?${params}`,
-            { withCredentials: true },
-          )
-          state.source = source
-          batchConnectionTestRuns.set(account.id, { source, resolve })
-          source.onmessage = (message) => {
-            if (settled)
+          syncBatchConnectionTestState(state)
+          resolve()
+        }
+        const fail = (
+          message: string,
+          event?: ConnectionTestTimestamp,
+          detail?: unknown,
+          label = t('accounts.connectionTest.failed'),
+        ) => {
+          state.error = message
+          setBatchConnectionTestLog(state, 'failure', `${label}：${message}`, 'danger', detail, event)
+          finishBatchConnectionTest(state, 'error', event)
+          settle()
+        }
+        if (typeof EventSource === 'undefined') {
+          fail(t('accounts.connectionTest.errors.browserUnsupported'))
+          return
+        }
+        const params = new URLSearchParams({
+          accountId: account.id,
+          modelId: model,
+          inputText,
+        })
+        const source = new EventSource(
+          `${API_BASE_URL}/api/admin/accounts/connection-test?${params}`,
+          { withCredentials: true },
+        )
+        state.source = source
+        batchConnectionTestRuns.set(account.id, { source, resolve })
+        source.onmessage = (message) => {
+          if (settled)
+            return
+          try {
+            const event = parseConnectionTestEvent(message.data)
+            if (!event)
               return
-            try {
-              const event = parseConnectionTestEvent(message.data)
-              if (!event)
-                return
-              if (event.type === 'test_start') {
-                state.startedAt = event.occurredAtDisplay
-                state.model = event.model || state.model
-                appendBatchConnectionTestLog(state, t('accounts.connectionTest.starting', { value: state.model }), 'info', undefined, event)
-              }
-              else if (event.type === 'request') {
-                setBatchConnectionTestLog(state, 'request', t('accounts.connectionTest.events.request'), 'info', connectionTestRequestText(event.payload), event)
-              }
-              else if (event.type === 'status' && event.text) {
-                appendBatchConnectionTestLog(state, event.text, 'info', undefined, event)
-              }
-              else if (event.type === 'content' && event.text) {
-                state.content += event.text
-                setBatchConnectionTestLog(state, 'response', t('accounts.connectionTest.events.response'), 'success', state.content, event)
-              }
-              else if (event.type === 'test_complete') {
-                if (event.success) {
-                  if (!state.content) {
-                    setBatchConnectionTestLog(state, 'response', t('accounts.connectionTest.events.completed'), 'success', t('accounts.connectionTest.emptyResponse'), event)
-                  }
-                  appendBatchConnectionTestLog(state, t('accounts.connectionTest.testCompleted'), 'success', undefined, event)
-                  finishBatchConnectionTest(state, 'success', event)
-                  settle()
+            if (event.type === 'test_start') {
+              state.startedAt = event.occurredAtDisplay
+              state.model = event.model || state.model
+              appendBatchConnectionTestLog(state, t('accounts.connectionTest.starting', { value: state.model }), 'info', undefined, event)
+            }
+            else if (event.type === 'request') {
+              setBatchConnectionTestLog(state, 'request', t('accounts.connectionTest.events.request'), 'info', connectionTestRequestText(event.payload), event)
+            }
+            else if (event.type === 'status' && event.text) {
+              appendBatchConnectionTestLog(state, event.text, 'info', undefined, event)
+            }
+            else if (event.type === 'content' && event.text) {
+              state.content += event.text
+              setBatchConnectionTestLog(state, 'response', t('accounts.connectionTest.events.response'), 'success', state.content, event)
+            }
+            else if (event.type === 'test_complete') {
+              if (event.success) {
+                if (!state.content) {
+                  setBatchConnectionTestLog(state, 'response', t('accounts.connectionTest.events.completed'), 'success', t('accounts.connectionTest.emptyResponse'), event)
                 }
-                else {
-                  fail(t('accounts.connectionTest.errors.failed'), event, { error: event.error ?? null })
-                }
+                appendBatchConnectionTestLog(state, t('accounts.connectionTest.testCompleted'), 'success', undefined, event)
+                finishBatchConnectionTest(state, 'success', event)
+                settle()
               }
-              else if (event.type === 'error') {
-                fail(
-                  connectionTestFailureText(event),
-                  event,
-                  connectionTestFailureDiagnostics(event),
-                  connectionTestFailureLabel(event),
-                )
+              else {
+                fail(t('accounts.connectionTest.errors.failed'), event, { error: event.error ?? null })
               }
             }
-            catch {
-              fail(t('accounts.connectionTest.errors.invalidResponse'))
+            else if (event.type === 'error') {
+              fail(
+                connectionTestFailureText(event),
+                event,
+                connectionTestFailureDiagnostics(event),
+                connectionTestFailureLabel(event),
+              )
             }
           }
-          source.onerror = () => {
-            if (!settled)
-              fail(t('accounts.connectionTest.errors.disconnected'))
+          catch {
+            fail(t('accounts.connectionTest.errors.invalidResponse'))
           }
-        }),
-      )
+        }
+        source.onerror = () => {
+          if (!settled)
+            fail(t('accounts.connectionTest.errors.disconnected'))
+        }
+      })
     }
     catch (error: unknown) {
       state.error = errorMessage(error, t('accounts.connectionTest.errors.failed'))
@@ -844,7 +794,6 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     finally {
       state.source?.close()
       batchConnectionTestRuns.delete(account.id)
-      testingConnections.remove(account.id)
     }
   }
 
@@ -873,7 +822,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   }
 
   watch(connectionTestStreamMessage, (message) => {
-    if (!message?.raw || !connectionTestRun)
+    if (!message?.raw || !connectionTestEventSource.value)
       return
     try {
       const event = parseConnectionTestEvent(message.raw)
@@ -883,12 +832,12 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     catch {
       failConnectionTest(t('accounts.connectionTest.errors.invalidResponse'))
     }
-  })
+  }, { flush: 'sync' })
 
   watch(connectionTestStreamError, (error) => {
-    if (error && connectionTestRun)
+    if (error && connectionTestEventSource.value)
       failConnectionTest(t('accounts.connectionTest.errors.disconnected'))
-  })
+  }, { flush: 'sync' })
 
   watch([
     connectionTestStatus,
@@ -907,13 +856,9 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   ], ([open]) => {
     modelsRequest.invalidate({ resetLoading: open })
     if (!open) {
-      abortConnectionTest()
+      closeConnectionTestEventSource()
     }
   }, { flush: 'sync' })
-
-  onBeforeUnmount(() => {
-    abortConnectionTest()
-  })
 
   return {
     showConnectionTestModal,
@@ -927,7 +872,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     connectionTestStartedAt,
     connectionTestFinishedAt,
     connectionTestDurationMs,
-    testingConnectionIds: testingConnections.ids,
+    testingAccountId,
     loadingConnectionTestModels,
     refreshingConnectionTestModels,
     connectionTestSelectedModel,
