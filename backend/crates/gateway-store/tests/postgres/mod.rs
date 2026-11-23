@@ -24,6 +24,7 @@ mod client_budget_buffer;
 mod client_budget_windows;
 mod client_budgets;
 mod client_keys;
+mod codex_diagnostic;
 mod connection;
 mod control_plane;
 mod execution;

@@ -85,7 +85,7 @@ function formatTime(isoStr?: string) {
         <button
           v-if="lastBatchSummary"
           type="button"
-          class="flex items-center gap-2 rounded-lg border border-z-border bg-z-fill-quaternary px-2.5 py-1 text-xs transition hover:bg-z-bg-text-hover focus:outline-none"
+          class="flex flex-wrap items-center gap-2 rounded-lg border border-z-border bg-z-fill-quaternary px-2.5 py-1 text-xs transition hover:bg-z-bg-text-hover focus:outline-none"
           @click="emit('openResults')"
         >
           <span class="text-z-text-secondary font-medium">
@@ -100,13 +100,18 @@ function formatTime(isoStr?: string) {
             {{ t('accounts.diagnostic.banner.summaryDegraded', { count: lastBatchSummary.degraded }) }}
           </span>
 
-          <span v-else class="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 class="size-3.5" />
+          <span class="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+            <span v-if="lastBatchSummary.degraded > 0" aria-hidden="true">·</span>
+            <CheckCircle2 v-else class="size-3.5" />
             {{ t('accounts.diagnostic.banner.summaryNormal', { count: lastBatchSummary.normal }) }}
           </span>
 
           <span v-if="lastBatchSummary.uncertain > 0 || lastBatchSummary.failed > 0" class="text-amber-600 dark:text-amber-400 font-medium">
             · {{ t('accounts.diagnostic.banner.summaryAbnormal', { count: lastBatchSummary.uncertain + lastBatchSummary.failed }) }}
+          </span>
+
+          <span v-if="lastBatchSummary.untested > 0" class="text-z-text-tertiary font-medium">
+            · {{ t('accounts.diagnostic.banner.summaryUntested', { count: lastBatchSummary.untested }) }}
           </span>
         </button>
 

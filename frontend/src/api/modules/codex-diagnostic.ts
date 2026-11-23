@@ -2,7 +2,7 @@ import request from '../request'
 
 export interface DiagnosticItemDetail {
   model: string
-  status: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'stopped' | 'not_run' | 'running' | 'pending'
+  status: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'skipped' | 'stopped' | 'not_run' | 'running' | 'pending'
   predicted_model?: string
   probability?: number
   reason?: string
@@ -14,7 +14,7 @@ export interface DiagnosticItemDetail {
 
 export interface AccountDiagnosticRecord {
   accountId: number | string
-  verdict: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'stopped'
+  verdict: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'skipped' | 'stopped'
   checkedAt: string
   items: DiagnosticItemDetail[]
 }
@@ -64,7 +64,7 @@ export interface CodexDiagnosticScheduleResponse {
 
 export interface TicketDiagnostic {
   model: string
-  status: 'normal' | 'degraded' | 'uncertain' | 'failed'
+  status: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'skipped'
   reason?: string
   error_message?: string
   predicted_model?: string

@@ -666,7 +666,8 @@
         "normal": "正常",
         "degraded": "降智",
         "uncertain": "不确定",
-        "failed": "失败",
+        "failed": "异常",
+        "skipped": "已跳过",
         "stopped": "已终止",
         "running": "检测中",
         "pending": "排队中",
@@ -676,7 +677,8 @@
         "normal": "正常",
         "degraded": "降智",
         "uncertain": "异常",
-        "failed": "失败",
+        "failed": "异常",
+        "skipped": "已跳过",
         "untested": "未测"
       },
       "banner": {
@@ -690,6 +692,7 @@
         "summaryNormal": "{count} 个账号正常",
         "summaryDegraded": "发现 {count} 个账号降智",
         "summaryAbnormal": "{count} 个异常",
+        "summaryUntested": "{count} 个已跳过",
         "configure": "调度设置",
         "runNow": "立即全量检测",
         "stopSuccess": "定时检测任务已停止",
@@ -738,7 +741,8 @@
         "reason": "判定依据",
         "failureReason": "失败原因",
         "errorMessage": "错误信息",
-        "httpStatus": "HTTP 状态"
+        "httpStatus": "HTTP 状态",
+        "quotaExhaustedSkipped": "账号配额已耗尽，已跳过检测"
       },
       "batchModal": {
         "title": "批量降智检测与调度管理",
@@ -784,7 +788,10 @@
         "resultAccount": "账号名",
         "resultNotes": "备注",
         "resultDetails": "检测结果",
-        "resultPrediction": "预测 {model}"
+        "resultPrediction": "预测 {model}",
+        "untestedCount": "已跳过 / 未测 {count}",
+        "skippedQuotaExhaustedNotice": "已跳过 {count} 个配额耗尽账号",
+        "allSkippedQuotaExhausted": "所选 {count} 个账号均已配额耗尽，已跳过检测"
       }
     },
     "page": {

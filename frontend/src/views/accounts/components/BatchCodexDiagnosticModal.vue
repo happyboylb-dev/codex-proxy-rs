@@ -334,8 +334,8 @@ async function handleStopSchedule() {
 }
 
 async function startBatchDiagnostic() {
-  const accountList = eligibleAccounts.value.filter(a => targetAccountIds.value.has(a.id))
-  if (accountList.length === 0 || selectedModels.value.length === 0)
+  const selectedAccounts = eligibleAccounts.value.filter(a => targetAccountIds.value.has(a.id))
+  if (selectedAccounts.length === 0 || selectedModels.value.length === 0)
     return
 
   // 如果用户勾选了定时全天候检测，在批量启动时一并保存并生效调度配置
@@ -356,17 +356,39 @@ async function startBatchDiagnostic() {
     })
   }
 
+  const exhaustedAccounts = selectedAccounts.filter(a => a.status === 'quota_exhausted')
+  const accountList = selectedAccounts.filter(a => a.status !== 'quota_exhausted')
+
   currentTab.value = 'results'
-  batchRunning.value = true
-  batchCompletedCount.value = 0
-  batchTotalCount.value = accountList.length
   // 开始下一次测试时，立即清空上一次测试的消息与汇总
   setLastSummary(null)
   currentBatchRecords.value = []
+
+  if (accountList.length === 0) {
+    await reportBatchResult({
+      checked_at: new Date().toISOString(),
+      total: selectedAccounts.length,
+      normal: 0,
+      degraded: 0,
+      uncertain: 0,
+      failed: 0,
+      untested: selectedAccounts.length,
+      degraded_account_ids: [],
+    }, [])
+    ZNotification.info({
+      message: t('accounts.diagnostic.batchModal.allSkippedQuotaExhausted', { count: exhaustedAccounts.length }),
+    })
+    return
+  }
+
+  batchRunning.value = true
+  batchCompletedCount.value = 0
+  batchTotalCount.value = accountList.length
   abortController = new AbortController()
 
   const maxWorkers = Math.max(1, Math.min(10, concurrency.value || 3))
   let nextIndex = 0
+  let backendSkippedCount = 0
   const accumulatedRecords: AccountDiagnosticRecord[] = []
 
   async function worker() {
@@ -419,6 +441,12 @@ async function startBatchDiagnostic() {
         }
       }
 
+      if (accountItems.length > 0 && accountItems.every(it => it.status === 'skipped')) {
+        backendSkippedCount++
+        batchCompletedCount.value++
+        continue
+      }
+
       let verdict: AccountDiagnosticRecord['verdict'] = 'normal'
       if (accountItems.some(it => it.status === 'degraded')) {
         verdict = 'degraded'
@@ -449,18 +477,26 @@ async function startBatchDiagnostic() {
     const workerPromises = Array.from({ length: maxWorkers }, () => worker())
     await Promise.all(workerPromises)
 
-    if (accumulatedRecords.length > 0) {
-      const summary = {
-        checked_at: new Date().toISOString(),
-        total: accountList.length,
-        normal: accumulatedRecords.filter(r => r.verdict === 'normal').length,
-        degraded: accumulatedRecords.filter(r => r.verdict === 'degraded').length,
-        uncertain: accumulatedRecords.filter(r => r.verdict === 'uncertain').length,
-        failed: accumulatedRecords.filter(r => r.verdict === 'failed').length,
-        untested: Math.max(0, accountList.length - accumulatedRecords.length),
-        degraded_account_ids: accumulatedRecords.filter(r => r.verdict === 'degraded').map(r => r.accountId),
-      }
+    const skippedCount = exhaustedAccounts.length + backendSkippedCount
+    const summary = {
+      checked_at: new Date().toISOString(),
+      total: selectedAccounts.length,
+      normal: accumulatedRecords.filter(r => r.verdict === 'normal').length,
+      degraded: accumulatedRecords.filter(r => r.verdict === 'degraded').length,
+      uncertain: accumulatedRecords.filter(r => r.verdict === 'uncertain').length,
+      failed: accumulatedRecords.filter(r => r.verdict === 'failed').length,
+      untested: Math.max(0, selectedAccounts.length - accumulatedRecords.length),
+      degraded_account_ids: accumulatedRecords.filter(r => r.verdict === 'degraded').map(r => r.accountId),
+    }
+
+    if (accumulatedRecords.length > 0 || skippedCount > 0) {
       await reportBatchResult(summary, accumulatedRecords)
+    }
+
+    if (skippedCount > 0) {
+      ZNotification.info({
+        message: t('accounts.diagnostic.batchModal.skippedQuotaExhaustedNotice', { count: skippedCount }),
+      })
     }
   }
   finally {
@@ -857,8 +893,14 @@ function formatIso(isoStr?: string) {
                 <span class="min-w-0 break-words text-z-text" :title="acc.email?.trim() || acc.id">
                   {{ acc.email?.trim() || '—' }}
                 </span>
-                <span class="min-w-0 break-words font-bold text-z-text" :title="acc.name?.trim() || acc.id">
-                  {{ acc.name?.trim() || acc.id }}
+                <span class="flex min-w-0 flex-wrap items-center gap-1.5 break-words font-bold text-z-text" :title="acc.name?.trim() || acc.id">
+                  <span>{{ acc.name?.trim() || acc.id }}</span>
+                  <span
+                    v-if="acc.status === 'quota_exhausted'"
+                    class="rounded px-1.5 py-0.5 text-[10px] font-medium bg-z-warning-container text-z-warning-on-container"
+                  >
+                    {{ t('accounts.fields.quotaExhausted') }}
+                  </span>
                 </span>
                 <span
                   class="min-w-0 whitespace-pre-line break-words text-z-text-secondary"
@@ -924,6 +966,9 @@ function formatIso(isoStr?: string) {
           <div class="rounded-lg border border-z-border bg-z-fill-quaternary p-3">
             <span class="text-xs text-z-text-secondary font-medium">检测账号总数</span>
             <strong class="mt-1 block text-2xl font-bold text-z-text">{{ lastBatchSummary.total }}</strong>
+            <span v-if="lastBatchSummary.untested > 0" class="mt-1 block text-[11px] text-z-text-tertiary">
+              {{ t('accounts.diagnostic.batchModal.untestedCount', { count: lastBatchSummary.untested }) }}
+            </span>
           </div>
         </div>
       </div>
@@ -991,7 +1036,7 @@ function formatIso(isoStr?: string) {
                     HTTP {{ item.http_status }}
                   </span>
                 </div>
-                <p v-if="item.error_message" class="break-words text-[11px] text-rose-700 dark:text-rose-300">
+                <p v-if="item.error_message" class="break-words text-[11px] text-amber-700 dark:text-amber-300">
                   {{ item.error_message }}
                 </p>
                 <details v-if="item.prompt || item.response" class="text-[11px] text-z-text-secondary">

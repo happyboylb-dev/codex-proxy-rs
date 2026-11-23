@@ -666,7 +666,8 @@
         "normal": "Normal",
         "degraded": "Degraded",
         "uncertain": "Uncertain",
-        "failed": "Failed",
+        "failed": "Abnormal",
+        "skipped": "Skipped",
         "stopped": "Stopped",
         "running": "Running",
         "pending": "Pending",
@@ -676,7 +677,8 @@
         "normal": "Normal",
         "degraded": "Degraded",
         "uncertain": "Uncertain",
-        "failed": "Failed",
+        "failed": "Abnormal",
+        "skipped": "Skipped",
         "untested": "Untested"
       },
       "banner": {
@@ -690,6 +692,7 @@
         "summaryNormal": "{count} normal accounts",
         "summaryDegraded": "{count} degraded accounts",
         "summaryAbnormal": "{count} abnormal",
+        "summaryUntested": "{count} skipped",
         "configure": "Schedule Settings",
         "runNow": "Run All Now",
         "stopSuccess": "Scheduled diagnostic stopped",
@@ -738,7 +741,8 @@
         "reason": "Verdict Basis",
         "failureReason": "Failure Reason",
         "errorMessage": "Error Message",
-        "httpStatus": "HTTP Status"
+        "httpStatus": "HTTP Status",
+        "quotaExhaustedSkipped": "Account quota exhausted, diagnostic skipped"
       },
       "batchModal": {
         "title": "Batch Diagnostic & Schedule Settings",
@@ -784,7 +788,10 @@
         "resultAccount": "Account",
         "resultNotes": "Notes",
         "resultDetails": "Diagnostic Result",
-        "resultPrediction": "Predicted {model}"
+        "resultPrediction": "Predicted {model}",
+        "untestedCount": "Skipped / untested {count}",
+        "skippedQuotaExhaustedNotice": "Skipped {count} quota-exhausted account(s)",
+        "allSkippedQuotaExhausted": "All {count} selected account(s) have exhausted quota and were skipped"
       }
     },
     "page": {

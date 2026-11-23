@@ -2,10 +2,7 @@
 //!
 //! 支持单账号与批量多模型即时诊断、后台 Cron 定时任务、历史记录与自动分组流转
 
-use std::{
-    collections::HashMap,
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -14,14 +11,12 @@ use gateway_core::{
     account::ProviderAccountId,
     lifecycle::CancellationToken,
     modeltrace::{
-        bank::default_model_trace_bank,
-        challenge::ModelTraceChallenge,
+        bank::default_model_trace_bank, challenge::ModelTraceChallenge,
         evaluator::evaluate_codex_diagnostic,
     },
     routing::{AccountGroupId, UpstreamModelId},
     task::{ScheduledTask, WorkerCycleContext, WorkerTaskError},
 };
-use tokio::sync::Semaphore;
 
 use crate::{
     model::{
@@ -88,6 +83,39 @@ pub trait CodexDiagnosticService: Send + Sync {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<(), WorkerTaskError>;
+}
+
+/// 定时单账号探测执行结果
+enum ScheduledDiagnosticOutcome {
+    Checked(CodexDiagnosticAccountRecord),
+    SkippedExhausted,
+}
+
+/// 构造配额耗尽时的跳过诊断记录
+fn skipped_quota_exhausted_record(
+    account_id: &str,
+    models: &[String],
+) -> CodexDiagnosticAccountRecord {
+    let items = models
+        .iter()
+        .map(|model| CodexDiagnosticRecordItem {
+            model: model.clone(),
+            status: "skipped".to_owned(),
+            predicted_model: None,
+            probability: None,
+            reason: Some("quota_exhausted".to_owned()),
+            error_message: Some("账号配额已耗尽，已跳过检测".to_owned()),
+            http_status: None,
+            prompt: None,
+            response: None,
+        })
+        .collect();
+    CodexDiagnosticAccountRecord {
+        account_id: account_id.to_owned(),
+        verdict: "skipped".to_owned(),
+        checked_at: Utc::now().to_rfc3339(),
+        items,
+    }
 }
 
 /// Codex 降智检测服务默认实现
@@ -224,12 +252,8 @@ impl DefaultCodexDiagnosticService {
         }
 
         // 调用第一阶段 ModelTrace 决策树算法评判
-        let verdict = evaluate_codex_diagnostic(
-            model_str,
-            &response,
-            &challenge,
-            default_model_trace_bank(),
-        );
+        let verdict =
+            evaluate_codex_diagnostic(model_str, &response, &challenge, default_model_trace_bank());
         CodexDiagnosticRecordItem {
             model: model_str.to_owned(),
             status: verdict.status.as_str().to_owned(),
@@ -241,6 +265,16 @@ impl DefaultCodexDiagnosticService {
             prompt: Some(prompt_text),
             response: response_opt,
         }
+    }
+
+    /// 判断账号当前是否处于配额耗尽状态
+    async fn is_account_quota_exhausted(&self, account_id: &str) -> bool {
+        matches!(
+            self.account_store
+                .load_account(account_id, AccountRuntimeSnapshot::default())
+                .await,
+            Ok(Some(item)) if item.account.quota.is_exhausted()
+        )
     }
 
     /// 执行单账号全量目标模型的诊断
@@ -359,7 +393,12 @@ impl DefaultCodexDiagnosticService {
                 .collect();
             let old_names: Vec<String> = old_id_strings
                 .iter()
-                .map(|id| group_names.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
+                .map(|id| {
+                    group_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("#{id}"))
+                })
                 .collect();
             let to_name = group_names
                 .get(target_id)
@@ -475,14 +514,12 @@ impl CodexDiagnosticService for DefaultCodexDiagnosticService {
         account_id: &str,
         models: Option<Vec<String>>,
     ) -> Result<CodexDiagnosticAccountRecord, AdminError> {
-        if !self
+        let existing_account = self
             .account_store
-            .account_exists(account_id)
+            .load_account(account_id, AccountRuntimeSnapshot::default())
             .await
             .map_err(|e| AdminError::internal(e.to_string()))?
-        {
-            return Err(AdminError::not_found("账号不存在"));
-        }
+            .ok_or_else(|| AdminError::not_found("账号不存在"))?;
 
         let state = self.get_schedule_state().await?;
         let target_models = match models {
@@ -490,6 +527,11 @@ impl CodexDiagnosticService for DefaultCodexDiagnosticService {
             _ if !state.config.target_models.is_empty() => state.config.target_models,
             _ => vec!["gpt-6.1-sol".to_owned(), "gpt-5.6-sol".to_owned()],
         };
+
+        if existing_account.account.quota.is_exhausted() {
+            tracing::info!(account_id = %account_id, "账号配额已耗尽，跳过降智检测");
+            return Ok(skipped_quota_exhausted_record(account_id, &target_models));
+        }
 
         let record = self
             .execute_account_diagnostic(account_id, &target_models)
@@ -541,86 +583,118 @@ impl CodexDiagnosticService for DefaultCodexDiagnosticService {
         );
 
         let concurrency = cfg.concurrency.clamp(1, 10);
-        let semaphore = Arc::new(Semaphore::new(concurrency));
         let models = if cfg.target_models.is_empty() {
             vec!["gpt-6.1-sol".to_owned(), "gpt-5.6-sol".to_owned()]
         } else {
             cfg.target_models.clone()
         };
 
-        let mut tasks = Vec::new();
-        for account_id in &cfg.target_account_ids {
-            if cancellation.is_cancelled() {
-                break;
-            }
-            let permit = match semaphore.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => break,
-            };
-            let acc_id = account_id.clone();
-            let models_clone = models.clone();
-            tasks.push(async move {
-                let _permit = permit;
-                self.execute_account_diagnostic(&acc_id, &models_clone).await
-            });
+        // 在流内按并发度推进探测，避免 join_all 之前等待信号量造成死锁
+        let outcomes: Vec<ScheduledDiagnosticOutcome> =
+            futures::stream::iter(cfg.target_account_ids.iter().cloned())
+                .map(|acc_id| {
+                    let models_clone = models.clone();
+                    async move {
+                        if cancellation.is_cancelled() {
+                            return None;
+                        }
+                        if self.is_account_quota_exhausted(&acc_id).await {
+                            tracing::info!(
+                                account_id = %acc_id,
+                                "账号配额已耗尽，跳过定时降智检测"
+                            );
+                            return Some(ScheduledDiagnosticOutcome::SkippedExhausted);
+                        }
+                        Some(ScheduledDiagnosticOutcome::Checked(
+                            self.execute_account_diagnostic(&acc_id, &models_clone)
+                                .await,
+                        ))
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .filter_map(std::future::ready)
+                .collect()
+                .await;
+
+        if cancellation.is_cancelled() {
+            return Ok(());
         }
 
-        let records = futures::future::join_all(tasks).await;
-
+        let mut records = Vec::new();
         let mut normal_count = 0;
         let mut degraded_count = 0;
         let mut uncertain_count = 0;
         let mut failed_count = 0;
+        let mut skipped_count = 0;
         let mut degraded_account_ids = Vec::new();
 
-        for record in &records {
-            match record.verdict.as_str() {
-                "normal" => normal_count += 1,
-                "degraded" => {
-                    degraded_count += 1;
-                    degraded_account_ids.push(record.account_id.clone());
+        for outcome in outcomes {
+            match outcome {
+                ScheduledDiagnosticOutcome::SkippedExhausted => {
+                    skipped_count += 1;
                 }
-                "uncertain" => uncertain_count += 1,
-                _ => failed_count += 1,
+                ScheduledDiagnosticOutcome::Checked(record) => {
+                    match record.verdict.as_str() {
+                        "normal" => normal_count += 1,
+                        "degraded" => {
+                            degraded_count += 1;
+                            degraded_account_ids.push(record.account_id.clone());
+                        }
+                        "uncertain" => uncertain_count += 1,
+                        _ => failed_count += 1,
+                    }
+                    records.push(record);
+                }
             }
         }
 
         let summary = CodexDiagnosticRunSummary {
             checked_at: Utc::now().to_rfc3339(),
-            total: records.len(),
+            total: records.len() + skipped_count,
             normal: normal_count,
             degraded: degraded_count,
             uncertain: uncertain_count,
             failed: failed_count,
-            untested: 0,
+            untested: skipped_count,
             degraded_account_ids,
         };
 
         // 持久化报告与各账号历史记录
-        let _ = self
-            .store
+        self.store
             .report_codex_diagnostic_schedule(Some(summary), records.clone())
-            .await;
+            .await
+            .map_err(|e| WorkerTaskError::safe("保存降智检测结果失败").with_source(e))?;
 
         // 自动流转分组
         self.switch_account_groups(&cfg, &records).await;
 
-        // 重新推算下次运行时间
-        if let Ok(next) = compute_codex_diagnostic_next_run(&cfg.cron_expression, Utc::now()) {
-            cfg.next_run_at = Some(next.timestamp_millis());
-        } else {
-            cfg.next_run_at = None;
-        }
-        let _ = self
+        // 读取最新配置后再推进下次运行时间，避免覆盖执行期间的停用或改配操作
+        let mut latest_cfg = self
             .store
-            .update_codex_diagnostic_schedule_config(cfg)
-            .await;
+            .get_codex_diagnostic_schedule_state()
+            .await
+            .map(|latest| latest.config)
+            .unwrap_or(cfg);
+        if latest_cfg.enabled {
+            if let Ok(next) =
+                compute_codex_diagnostic_next_run(&latest_cfg.cron_expression, Utc::now())
+            {
+                latest_cfg.next_run_at = Some(next.timestamp_millis());
+            } else {
+                latest_cfg.next_run_at = None;
+            }
+            self.store
+                .update_codex_diagnostic_schedule_config(latest_cfg)
+                .await
+                .map_err(|e| WorkerTaskError::safe("更新下次降智检测时间失败").with_source(e))?;
+        }
 
         tracing::info!(
             normal = normal_count,
             degraded = degraded_count,
             uncertain = uncertain_count,
             failed = failed_count,
+            skipped = skipped_count,
             "定时 Codex 降智检测计划执行完毕"
         );
 
@@ -639,7 +713,9 @@ impl ScheduledTask for CodexDiagnosticScheduleTask {
         context: WorkerCycleContext,
     ) -> futures::future::BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            self.service.run_scheduled_cycle(context.cancellation()).await
+            self.service
+                .run_scheduled_cycle(context.cancellation())
+                .await
         })
     }
 }

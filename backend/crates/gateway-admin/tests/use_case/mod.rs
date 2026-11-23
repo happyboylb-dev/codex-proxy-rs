@@ -115,6 +115,7 @@ pub(super) struct AdminHarness {
     client_key_verifier: Arc<dyn ClientKeyVerifier>,
     upstream_info: Option<Arc<dyn gateway_admin::ports::peer::PeerUpstreamService>>,
     service_middleware: gateway_admin::public_service::PlanSource,
+    codex_diagnostic: Arc<dyn gateway_admin::ports::store::CodexDiagnosticStore>,
 }
 
 impl AdminHarness {
@@ -146,6 +147,7 @@ impl AdminHarness {
             client_key_verifier: Arc::new(UnavailableClientKeyVerifier),
             upstream_info: None,
             service_middleware: Arc::new(|| None),
+            codex_diagnostic: Arc::new(UnavailableStore),
         }
     }
 
@@ -225,6 +227,14 @@ impl AdminHarness {
         self
     }
 
+    pub(super) fn codex_diagnostic(
+        mut self,
+        store: Arc<dyn gateway_admin::ports::store::CodexDiagnosticStore>,
+    ) -> Self {
+        self.codex_diagnostic = store;
+        self
+    }
+
     pub(super) fn backup(mut self, backup: BackupStorePorts) -> Self {
         self.backup = backup;
         self
@@ -296,7 +306,8 @@ impl AdminHarness {
                 Arc::new(plugins::TestPluginPorts),
                 Arc::new(plugins::TestPluginPorts),
                 Arc::new(plugins::TestPluginPorts),
-            ),
+            )
+            .with_codex_diagnostic(self.codex_diagnostic),
             gateway_admin::AdminRuntimePorts {
                 upstream_info: self.upstream_info,
                 timezone: Default::default(),
@@ -1085,27 +1096,34 @@ impl gateway_admin::ports::store::AccountCheckStore for UnavailableStore {
 impl gateway_admin::ports::store::CodexDiagnosticStore for UnavailableStore {
     async fn get_codex_diagnostic_schedule_state(
         &self,
-    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState> {
+    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState>
+    {
         Ok(gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState::default())
     }
     async fn update_codex_diagnostic_schedule_config(
         &self,
         config: gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleConfig,
-    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState> {
-        Ok(gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState {
-            config,
-            ..Default::default()
-        })
+    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState>
+    {
+        Ok(
+            gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState {
+                config,
+                ..Default::default()
+            },
+        )
     }
     async fn report_codex_diagnostic_schedule(
         &self,
         summary: Option<gateway_admin::model::codex_diagnostic::CodexDiagnosticRunSummary>,
         _: Vec<gateway_admin::model::codex_diagnostic::CodexDiagnosticAccountRecord>,
-    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState> {
-        Ok(gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState {
-            summary,
-            ..Default::default()
-        })
+    ) -> AdminStoreResult<gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState>
+    {
+        Ok(
+            gateway_admin::model::codex_diagnostic::CodexDiagnosticScheduleState {
+                summary,
+                ..Default::default()
+            },
+        )
     }
     async fn record_codex_diagnostic_switch_logs(
         &self,

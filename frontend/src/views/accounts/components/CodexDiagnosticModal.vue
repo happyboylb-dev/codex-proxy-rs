@@ -40,7 +40,7 @@ const selectedModels = ref<string[]>(['gpt-6-astra'])
 
 interface EntryState {
   model: string
-  status: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'running' | 'pending' | 'stopped' | 'not_run'
+  status: 'normal' | 'degraded' | 'uncertain' | 'failed' | 'skipped' | 'running' | 'pending' | 'stopped' | 'not_run'
   result?: TicketDiagnostic
   expanded: boolean
 }
@@ -167,7 +167,7 @@ function loadRecordIntoView(rec: AccountDiagnosticRecord) {
     status: item.status,
     result: {
       model: item.model,
-      status: item.status === 'degraded' || item.status === 'uncertain' || item.status === 'failed' ? item.status : 'normal',
+      status: item.status === 'degraded' || item.status === 'uncertain' || item.status === 'failed' || item.status === 'skipped' ? item.status : 'normal',
       predicted_model: item.predicted_model,
       probability: item.probability,
       reason: item.reason,
@@ -184,8 +184,24 @@ async function startDiagnostic() {
   if (!props.account || selectedModels.value.length === 0)
     return
   stage.value = 'results'
-  diagnosing.value = true
   activeRecord.value = null
+
+  if (props.account.status === 'quota_exhausted') {
+    entries.value = selectedModels.value.map(m => ({
+      model: m,
+      status: 'skipped',
+      result: {
+        model: m,
+        status: 'skipped',
+        reason: 'quota_exhausted',
+        error_message: t('accounts.diagnostic.singleModal.quotaExhaustedSkipped'),
+      },
+      expanded: true,
+    }))
+    return
+  }
+
+  diagnosing.value = true
 
   entries.value = selectedModels.value.map(m => ({
     model: m,
@@ -258,6 +274,9 @@ async function startDiagnostic() {
     }
 
     if (!abortController.signal.aborted && resultsItems.length > 0) {
+      if (resultsItems.every(it => it.status === 'skipped')) {
+        return
+      }
       let verdict: AccountDiagnosticRecord['verdict'] = 'normal'
       if (resultsItems.some(it => it.status === 'degraded')) {
         verdict = 'degraded'
@@ -308,9 +327,8 @@ function barToneClass(verdict?: string) {
     case 'degraded':
       return 'bg-red-500 hover:bg-red-600'
     case 'uncertain':
-      return 'bg-amber-500 hover:bg-amber-600'
     default:
-      return 'bg-rose-600 hover:bg-rose-700'
+      return 'bg-amber-500 hover:bg-amber-600'
   }
 }
 
@@ -320,14 +338,17 @@ function statusBadgeClass(status: string) {
       return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
     case 'degraded':
       return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
-    case 'uncertain':
-      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     case 'running':
       return 'bg-z-primary-container text-z-primary-on-container border-z-primary-border'
     case 'pending':
+    case 'skipped':
+    case 'stopped':
+    case 'not_run':
       return 'bg-z-fill-tertiary text-z-text-secondary border-z-border'
+    case 'uncertain':
+    case 'failed':
     default:
-      return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
   }
 }
 </script>
@@ -494,9 +515,9 @@ function statusBadgeClass(status: string) {
             <div class="flex items-center gap-2 min-w-0">
               <CheckCircle2 v-if="entry.status === 'normal'" class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <AlertCircle v-else-if="entry.status === 'degraded'" class="size-4 shrink-0 text-red-600 dark:text-red-400" />
-              <AlertTriangle v-else-if="entry.status === 'uncertain'" class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <AlertTriangle v-else-if="entry.status === 'uncertain' || entry.status === 'failed'" class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <RotateCcw v-else-if="entry.status === 'running'" class="size-4 shrink-0 text-z-primary animate-spin" />
-              <XCircle v-else class="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <XCircle v-else class="size-4 shrink-0 text-z-text-tertiary" />
 
               <span class="font-mono text-xs font-semibold text-z-text truncate">
                 {{ entry.model }}
@@ -543,7 +564,7 @@ function statusBadgeClass(status: string) {
             </div>
             <div v-if="entry.result.error_message" class="sm:col-span-2">
               <span class="text-z-text-tertiary">{{ t('accounts.diagnostic.singleModal.errorMessage') }}:</span>
-              <p class="mt-0.5 rounded bg-red-50 p-2 font-mono text-[11px] text-red-700 dark:bg-red-950/30 dark:text-red-300 leading-relaxed break-all">
+              <p class="mt-0.5 rounded bg-amber-50 p-2 font-mono text-[11px] text-amber-700 dark:bg-amber-950/30 dark:text-amber-300 leading-relaxed break-all">
                 {{ entry.result.error_message }}
               </p>
             </div>

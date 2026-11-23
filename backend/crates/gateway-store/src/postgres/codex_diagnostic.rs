@@ -59,25 +59,12 @@ impl CodexDiagnosticStore for PgCodexDiagnosticStore {
         )?;
 
         match row {
-            Some(r) => {
-                let mut config = r.config_json.0;
-                // 如果开启且下次执行时间未设置或已过去，自动推算
-                if config.enabled {
-                    let now = Utc::now();
-                    let now_milli = now.timestamp_millis();
-                    if config.next_run_at.is_none_or(|next| next <= now_milli)
-                        && let Ok(next) = compute_codex_diagnostic_next_run(&config.cron_expression, now)
-                    {
-                        config.next_run_at = Some(next.timestamp_millis());
-                    }
-                }
-                Ok(CodexDiagnosticScheduleState {
-                    config,
-                    summary: r.summary_json.map(|s| s.0),
-                    history: r.history_json.0,
-                    switch_logs: r.switch_logs_json.0,
-                })
-            }
+            Some(r) => Ok(CodexDiagnosticScheduleState {
+                config: r.config_json.0,
+                summary: r.summary_json.map(|s| s.0),
+                history: r.history_json.0,
+                switch_logs: r.switch_logs_json.0,
+            }),
             None => {
                 let default_state = CodexDiagnosticScheduleState::default();
                 let config_json = Json(&default_state.config);
