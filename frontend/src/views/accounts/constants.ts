@@ -198,6 +198,17 @@ export function orderedPanelQuotaWindows(windows: AccountQuotaWindow[]) {
   return [...windows].sort(compareQuotaWindows)
 }
 
+/** 计算单个额度窗口的剩余百分比，避免账号级 limitReached 误覆盖未触顶窗口 */
+export function remainingQuotaWindowPercent(window: AccountQuotaWindow | undefined): number | null {
+  if (!window)
+    return null
+  if (window.limitReached)
+    return 0
+  if (typeof window.usedPercent === 'number')
+    return Math.max(0, 100 - window.usedPercent)
+  return null
+}
+
 export function groupedAccountQuotaWindows(windows: AccountQuotaWindow[]) {
   const entries: AccountQuotaWindowEntry[] = []
   const limitEntryIndexes = new Map<string, number>()

@@ -3,7 +3,7 @@ import type { Account, AccountQuotaWindow } from '@/api'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { groupedAccountQuotaWindows, visibleSummaryQuotaWindows } from '../constants'
+import { groupedAccountQuotaWindows, remainingQuotaWindowPercent, visibleSummaryQuotaWindows } from '../constants'
 import { recentlyUsedQuotaEntry } from './account-quota-summary-cell/presenter'
 import { useStatusClock } from './account-status-badge/useStatusClock'
 
@@ -90,16 +90,11 @@ function formatRemainingTime(
 }
 
 function getRemainingQuotaPercent(window: AccountQuotaWindow | undefined): string | null {
-  if (!window)
+  const remaining = remainingQuotaWindowPercent(window)
+  if (remaining === null)
     return null
-  if (props.account.quota?.limitReached || window.limitReached)
-    return '0%'
-  if (typeof window.usedPercent === 'number') {
-    const remaining = Math.max(0, 100 - window.usedPercent)
-    const formatted = remaining.toFixed(1).replace(/\.0$/, '')
-    return `${formatted}%`
-  }
-  return null
+  const formatted = remaining.toFixed(1).replace(/\.0$/, '')
+  return `${formatted}%`
 }
 
 const remaining5hTime = computed(() =>

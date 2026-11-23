@@ -7,6 +7,7 @@ import { AlertTriangle, Gauge, ShieldCheck, Users, Zap } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatInteger } from '@/utils/format'
+import { remainingQuotaWindowPercent } from '../constants'
 
 const props = defineProps<{
   summary: Awaited<ReturnType<typeof getAccounts>>['summary']
@@ -71,14 +72,7 @@ function getWindowRemaining(account: Account, targetSeconds: number): number | n
       return false
     return Math.abs(w.windowSeconds - targetSeconds) <= targetSeconds * 0.05
   })
-  if (!win)
-    return null
-  if (account.quota?.limitReached || win.limitReached)
-    return 0
-  if (typeof win.usedPercent === 'number') {
-    return Math.max(0, 100 - win.usedPercent)
-  }
-  return null
+  return remainingQuotaWindowPercent(win)
 }
 
 const remaining5hTotal = computed(() => {
