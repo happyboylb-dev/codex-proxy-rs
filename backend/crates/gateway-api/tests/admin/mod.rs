@@ -72,7 +72,7 @@ use gateway_admin::{
         },
     },
 };
-use gateway_api::auth::SessionState;
+use gateway_api::SessionState;
 use gateway_core::{
     account::FastMode,
     account::{AccountStatusFacts, CredentialState, ProviderAccountId, QuotaState},
@@ -200,6 +200,13 @@ impl AdminTestFixture {
         let provider_quota_gate = Arc::new(Mutex::new(None));
         let provider_models = Arc::new(Mutex::new(None));
         let providers: Vec<Arc<dyn ProviderAdmin>> = vec![
+            Arc::new(UnusedProvider::new(
+                "antigravity",
+                Arc::clone(&provider_error),
+                Arc::clone(&provider_quota),
+                Arc::clone(&provider_quota_gate),
+                Arc::clone(&provider_models),
+            )),
             Arc::new(UnusedProvider::new(
                 "openai",
                 Arc::clone(&provider_error),
@@ -516,6 +523,7 @@ struct StaticPricingSource;
 impl gateway_admin::ports::pricing::PricingSource for StaticPricingSource {
     async fn fetch(
         &self,
+        _: &gateway_admin::ports::pricing::PricingSourceScope,
     ) -> Result<gateway_admin::model::pricing::PricingSyncPreview, gateway_admin::model::AdminError>
     {
         Ok(gateway_admin::model::pricing::PricingSyncPreview {
@@ -636,54 +644,12 @@ impl SettingsStore for MemorySettingsStore {
             }
         }
         let updated = RuntimeSettings {
-            openai_oauth_guardian_review_model: command
-                .openai_oauth_guardian_review_model
-                .unwrap_or(settings.openai_oauth_guardian_review_model),
-            openai_request_country: command
-                .openai_request_country
-                .unwrap_or_else(|| settings.openai_request_country.clone()),
             request_profiles,
             config_revision: next_revision(settings.config_revision),
             model_mappings: command.model_mappings,
             rotation_strategy: command.rotation_strategy,
             updated_at: Utc::now(),
-            values: gateway_admin::model::settings::RuntimeSettingsValues {
-                codex_privacy_policy: command.values.codex_privacy_policy,
-                request_location_enabled: command.values.request_location_enabled,
-                request_location: command.values.request_location,
-                refresh_margin_seconds: command.values.refresh_margin_seconds,
-                refresh_concurrency: command.values.refresh_concurrency,
-                max_concurrent_per_account: command.values.max_concurrent_per_account,
-                max_waiting_per_key: command.values.max_waiting_per_key,
-                max_waiting_per_account: command.values.max_waiting_per_account,
-                key_queue_timeout_seconds: command.values.key_queue_timeout_seconds,
-                account_queue_timeout_seconds: command.values.account_queue_timeout_seconds,
-                switch_account_on_queue_failure: command.values.switch_account_on_queue_failure,
-                max_retry_after_seconds: command.values.max_retry_after_seconds,
-                openai_guardian_reserved_concurrency: command
-                    .values
-                    .openai_guardian_reserved_concurrency,
-                openai_account_affinity: command.values.openai_account_affinity,
-                max_account_rotations: command.values.max_account_rotations,
-                openai_session_affinity_ttl_hours: command.values.openai_session_affinity_ttl_hours,
-                responses_max_decompressed_body_bytes: command
-                    .values
-                    .responses_max_decompressed_body_bytes,
-                smart_scheduling: command.values.smart_scheduling,
-                quota_reset_window_weights: command.values.quota_reset_window_weights,
-                min_codex_desktop_version: command.values.min_codex_desktop_version,
-                min_codex_cli_version: command.values.min_codex_cli_version,
-                usage_retention_days: command.values.usage_retention_days,
-                ops_event_retention_days: command.values.ops_event_retention_days,
-                audit_retention_days: command.values.audit_retention_days,
-                account_error_protection: command.values.account_error_protection,
-                account_warmup_enabled: false,
-                account_warmup_cron: "0 8 * * *".to_owned(),
-                account_warmup_model: None,
-                reset_credit_lead_minutes: 10,
-                reset_credit_on_low_weekly_quota: false,
-                reset_credit_max_weekly_remaining_percent: None,
-            },
+            values: command.values,
         };
         *settings = updated.clone();
         Ok(updated)
@@ -1379,7 +1345,7 @@ impl AccountStore for UnusedStore {
     async fn load_quota_forecast_history(
         &self,
         _: &AccountUsageWindowQuery,
-    ) -> AdminStoreResult<gateway_admin::model::quota_forecast_sampling::QuotaForecastHistory> {
+    ) -> AdminStoreResult<gateway_admin::model::quota_forecast::QuotaForecastHistory> {
         Err(unavailable("quota forecast history"))
     }
 
@@ -1790,6 +1756,27 @@ impl UnusedProvider {
 
 #[async_trait]
 impl ProviderAdmin for UnusedProvider {
+    fn account_usage_lookback(
+        &self,
+    ) -> gateway_admin::model::provider_credentials::AccountUsageLookback {
+        use gateway_admin::model::provider_credentials::AccountUsageLookback;
+        match self.kind.as_str() {
+            "antigravity" => AccountUsageLookback::RecentWeek,
+            _ => AccountUsageLookback::RollingDay,
+        }
+    }
+
+    fn account_capabilities(
+        &self,
+        _: &ProviderAccountId,
+        _: &str,
+    ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
+        gateway_admin::model::accounts::ProviderAccountCapabilities {
+            credential_export: true,
+            ..Default::default()
+        }
+    }
+
     fn is_direct_account(&self, authentication_kind: &str) -> bool {
         authentication_kind == "oauth"
     }
@@ -2010,15 +1997,14 @@ fn test_runtime_settings() -> RuntimeSettings {
         ),
     ]);
     RuntimeSettings {
-        openai_oauth_guardian_review_model:
-            gateway_core::settings::default_oauth_guardian_review_model(),
-        openai_request_country: Default::default(),
         request_profiles: Default::default(),
         config_revision: Revision::new(7).expect("revision"),
         model_mappings: mappings,
         rotation_strategy: RotationStrategy::Smart,
         updated_at: Utc::now(),
         values: gateway_admin::model::settings::RuntimeSettingsValues {
+            openai_websocket_pool: Default::default(),
+            openai_request_settings: Default::default(),
             codex_privacy_policy: Default::default(),
             request_location_enabled: false,
             request_location: Default::default(),
@@ -2032,9 +2018,9 @@ fn test_runtime_settings() -> RuntimeSettings {
             switch_account_on_queue_failure: false,
             max_retry_after_seconds: 240,
             openai_guardian_reserved_concurrency: 0,
-            openai_account_affinity: gateway_core::account::AccountAffinity::Relaxed,
+            account_affinity: gateway_core::account::AccountAffinity::Relaxed,
             max_account_rotations: 3,
-            openai_session_affinity_ttl_hours: 24,
+            session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
             quota_reset_window_weights: gateway_core::account::ResetWindowWeights::default(),

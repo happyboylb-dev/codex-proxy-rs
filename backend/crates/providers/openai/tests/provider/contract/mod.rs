@@ -25,6 +25,7 @@ mod search_model_access;
 mod selection_retry;
 mod session_binding;
 mod timing;
+mod transport;
 mod turn_state;
 mod upstream_adapter;
 
@@ -40,8 +41,8 @@ use chrono::Utc;
 use futures::{SinkExt, StreamExt, future::BoxFuture};
 use gateway_core::account::{
     AccountFeedbackStats, AccountWeight, CredentialState, FastMode, OpaqueProviderData,
-    OpenAiRequestCountry, ProviderAccountId, ProviderAccountStore as _, QuotaAccessChange,
-    QuotaAccessState, QuotaEvidence, QuotaObservation, QuotaState,
+    ProviderAccountId, ProviderAccountStore as _, QuotaAccessChange, QuotaAccessState,
+    QuotaEvidence, QuotaObservation, QuotaState,
 };
 use gateway_core::engine::continuation::{
     ContinuationBinding, NativeContinuationPin, PreviousResponseId,
@@ -74,6 +75,7 @@ use gateway_core::routing::{
     ProviderKind, ProviderModel, PublicModelId, RoutingContext, RuntimeAccount,
     RuntimeAccountDirectory, RuntimeSnapshot, UpstreamModelId,
 };
+use gateway_core::settings::OpenAiRequestCountry;
 use gateway_core::settings::SettingsValues;
 use gateway_core::upstream::UpstreamSendState;
 use provider_openai::config::DEFAULT_STREAM_MAX_RETRIES;
@@ -81,8 +83,8 @@ use provider_openai::credential::{
     CodexCookiePolicy, CodexCredentialCatalogService, CodexCredentialQuotaService,
     CodexCredentialSelector, ImportCodexOAuthCredential,
 };
+use provider_openai::profile::{CodexWireProfile, CodexWireProfileState};
 use provider_openai::transport::CodexWebSocketPool;
-use provider_openai::transport::profile::{CodexWireProfile, CodexWireProfileState};
 use provider_openai::{CodexProvider, OFFICIAL_CODEX_BASE_URL};
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -186,114 +188,66 @@ async fn invalid_request_profile_preserves_diagnostic_before_any_upstream_send()
 }
 
 #[tokio::test]
-async fn native_openai_translates_a_non_native_source_before_encoding() {
+async fn native_openai_rejects_foreign_harness_before_middleware_rewriting() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/codex/responses"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(CAPTURE_COMPLETED_SSE),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    let translations = Arc::new(Mutex::new(0_usize));
+    let rewrites = Arc::new(Mutex::new(0_usize));
     let source = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             "example-source",
             Map::from_iter([("opaque".to_owned(), json!("source-only"))]),
         )
-        .unwrap()
-        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))])),
+        .unwrap(),
     ));
-    let mut stream = provider_with_base_url(&store, server.uri())
+    let error = provider_with_base_url(&store, server.uri())
         .execute(
             planned_request("openai", source),
             context_with_middleware(
-                "req_native_translate",
-                Arc::new(TranslationMiddleware {
-                    translations: Arc::clone(&translations),
-                    target: Map::from_iter([
-                        ("model".to_owned(), json!("ignored-by-forced-model")),
-                        ("input".to_owned(), json!("translated")),
-                        ("stream".to_owned(), json!(true)),
-                    ]),
+                "req_no_foreign_rewrite",
+                Arc::new(RequestRewriteMiddleware {
+                    rewrites: Arc::clone(&rewrites),
+                    target: json!({"model":"ignored","input":"rewritten"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
                 }),
                 FastMode::Default,
             ),
         )
         .await
-        .expect("registered translation should run before native encoding");
-    assert!(server.received_requests().await.unwrap().is_empty());
-    while let Some(event) = stream.next().await {
-        event.expect("translated request response");
-    }
-    assert_eq!(*translations.lock().unwrap(), 1);
-    let requests = server.received_requests().await.unwrap();
-    let sent = captured_request_body(&requests[0]);
-    assert_eq!(sent["input"][0]["content"][0]["text"], "translated");
-    assert_eq!(sent["model"], "gpt-5.4");
-}
-
-#[tokio::test]
-async fn native_openai_rejects_missing_translation_before_send() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_provider_contract").await;
-    let server = MockServer::start().await;
-    let source = Operation::Generate(GenerateRequest::from_protocol_payload(
-        ProtocolPayload::json_object(
-            "example-source",
-            Map::from_iter([("opaque".to_owned(), json!("source-only"))]),
-        )
-        .unwrap()
-        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))])),
-    ));
-    let error = match provider_with_base_url(&store, server.uri())
-        .execute(
-            planned_request("openai", source),
-            context_with_middleware(
-                "req_native_translate_missing",
-                Arc::new(PassThroughMiddleware),
-                FastMode::Default,
-            ),
-        )
-        .await
-    {
-        Ok(_) => panic!("missing translation pair must be explicit"),
-        Err(error) => error,
-    };
-    assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+        .err()
+        .expect("middleware cannot authorize a foreign native harness");
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert_eq!(*rewrites.lock().unwrap(), 0);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn native_openai_rejects_capability_expanding_translation_before_send() {
+async fn native_openai_rejects_capability_expanding_rewrite_before_send() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;
     let source = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
-            "example-source",
-            Map::from_iter([("opaque".to_owned(), json!("source-only"))]),
+            "openai",
+            Map::from_iter([("input".to_owned(), json!("source-only"))]),
         )
         .unwrap()
         .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))])),
     ));
-    let translations = Arc::new(Mutex::new(0));
+    let rewrites = Arc::new(Mutex::new(0));
     let error = match provider_with_base_url(&store, server.uri())
         .execute(
             planned_request("openai", source),
             context_with_middleware(
                 "req_native_translate_expansion",
-                Arc::new(TranslationMiddleware {
-                    translations: Arc::clone(&translations),
+                Arc::new(RequestRewriteMiddleware {
+                    rewrites: Arc::clone(&rewrites),
                     target: json!({
                         "model":"ignored-by-forced-model",
-                        "input":"translated",
+                        "input":"rewritten",
                         "tools":[{"type":"function", "name":"new_capability"}]
                     })
                     .as_object()
@@ -305,17 +259,17 @@ async fn native_openai_rejects_capability_expanding_translation_before_send() {
         )
         .await
     {
-        Ok(_) => panic!("translation cannot expand routed capabilities"),
+        Ok(_) => panic!("rewrite cannot expand routed capabilities"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    assert_eq!(*translations.lock().unwrap(), 1);
+    assert_eq!(*rewrites.lock().unwrap(), 1);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn native_openai_revalidates_translated_transport_without_reselecting() {
+async fn native_openai_revalidates_rewritten_transport_without_reselecting() {
     let store = Arc::new(MemoryAccountStore::default());
     let upstream = MockServer::start().await;
     store
@@ -327,8 +281,8 @@ async fn native_openai_revalidates_translated_transport_without_reselecting() {
         .await;
     let source = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
-            "example-source",
-            Map::from_iter([("opaque".to_owned(), json!("source-only"))]),
+            "openai",
+            Map::from_iter([("input".to_owned(), json!("source-only"))]),
         )
         .unwrap()
         .with_context(Map::from_iter([("use_websocket".to_owned(), json!(true))])),
@@ -338,8 +292,8 @@ async fn native_openai_revalidates_translated_transport_without_reselecting() {
             planned_request("openai", source),
             context_with_middleware(
                 "req_native_translate_transport",
-                Arc::new(TranslationMiddleware {
-                    translations: Arc::new(Mutex::new(0)),
+                Arc::new(RequestRewriteMiddleware {
+                    rewrites: Arc::new(Mutex::new(0)),
                     target: json!({
                         "model": "ignored-by-forced-model",
                         "input": [],
@@ -355,7 +309,7 @@ async fn native_openai_revalidates_translated_transport_without_reselecting() {
         )
         .await
     {
-        Ok(_) => panic!("selected HTTP account cannot satisfy translated WebSocket request"),
+        Ok(_) => panic!("selected HTTP account cannot satisfy rewritten WebSocket request"),
         Err(error) => error,
     };
     assert_eq!(error.kind(), ProviderErrorKind::Unsupported);
@@ -364,19 +318,19 @@ async fn native_openai_revalidates_translated_transport_without_reselecting() {
 }
 
 #[tokio::test]
-async fn native_openai_claims_translated_session_affinity_before_send() {
+async fn native_openai_claims_rewritten_session_affinity_before_send() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;
     let affinity = Arc::new(MemorySessionAffinity::default());
     let source = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
-            "example-source",
-            Map::from_iter([("opaque".to_owned(), json!("source-only"))]),
+            "openai",
+            Map::from_iter([("input".to_owned(), json!("source-only"))]),
         )
         .unwrap()
         .with_context(Map::from_iter([
-            ("session_id".to_owned(), json!("translated-session")),
+            ("session_id".to_owned(), json!("rewritten-session")),
             ("use_websocket".to_owned(), json!(false)),
         ])),
     ));
@@ -385,11 +339,11 @@ async fn native_openai_claims_translated_session_affinity_before_send() {
             planned_request("openai", source),
             context_with_middleware(
                 "req_native_translate_affinity",
-                Arc::new(TranslationMiddleware {
-                    translations: Arc::new(Mutex::new(0)),
+                Arc::new(RequestRewriteMiddleware {
+                    rewrites: Arc::new(Mutex::new(0)),
                     target: json!({
                         "model": "ignored-by-forced-model",
-                        "input": "translated",
+                        "input": "rewritten",
                         "stream": true
                     })
                     .as_object()
@@ -400,7 +354,7 @@ async fn native_openai_claims_translated_session_affinity_before_send() {
             ),
         )
         .await
-        .expect("translated session should keep the selected account");
+        .expect("rewritten session should keep the selected account");
     assert_eq!(
         stream.metadata().provider_account_id().as_str(),
         "acct_provider_contract"
@@ -1203,7 +1157,7 @@ fn selected_account_log_fields<'events>(
 
 fn wire_profile() -> CodexWireProfileState {
     CodexWireProfileState::new(CodexWireProfile {
-        client_kind: provider_openai::transport::profile::selection::ClientKind::Desktop,
+        client_kind: provider_openai::profile::selection::ClientKind::Desktop,
         originator: "codex_cli_rs".to_owned(),
         codex_version: "0.144.0".to_owned(),
         desktop_version: "1.0.0".to_owned(),
@@ -1670,12 +1624,12 @@ fn global_request_location() -> gateway_core::account::RequestLocation {
 }
 
 #[derive(Debug)]
-struct TranslationMiddleware {
-    translations: Arc<Mutex<usize>>,
+struct RequestRewriteMiddleware {
+    rewrites: Arc<Mutex<usize>>,
     target: Map<String, Value>,
 }
 
-impl MiddlewarePlan for TranslationMiddleware {
+impl MiddlewarePlan for RequestRewriteMiddleware {
     fn handle(
         &self,
         context: MiddlewareContext,
@@ -1684,7 +1638,7 @@ impl MiddlewarePlan for TranslationMiddleware {
     ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
         assert_eq!(context.mount(), MiddlewareMount::Attempt);
         assert!(context.account_id().is_some());
-        *self.translations.lock().unwrap() += 1;
+        *self.rewrites.lock().unwrap() += 1;
         let headers = request.headers().to_vec();
         next.run(
             request
@@ -1696,20 +1650,6 @@ impl MiddlewarePlan for TranslationMiddleware {
                 )
                 .unwrap(),
         )
-    }
-}
-
-#[derive(Debug)]
-struct PassThroughMiddleware;
-
-impl MiddlewarePlan for PassThroughMiddleware {
-    fn handle(
-        &self,
-        _: MiddlewareContext,
-        request: MiddlewareRequest,
-        next: MiddlewareNext,
-    ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
-        next.run(request)
     }
 }
 
@@ -1911,7 +1851,10 @@ fn context_with_request_settings(
             ClientApiKeyId::new("key_openai_contract").expect("client key id"),
         )
         .with_request_location(location)
-        .with_openai_request_country(country)
+        .with_openai_request_settings(gateway_core::settings::OpenAiRequestSettings {
+            request_country: country,
+            ..Default::default()
+        })
         .with_request_profile(profile),
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
@@ -4076,7 +4019,7 @@ async fn repeated_message_too_big_closes_keep_session_on_websocket() {
         listener.local_addr().expect("listener address")
     );
     let server = tokio::spawn(async move {
-        for _ in 0..3 {
+        for index in 0..3 {
             let (stream, _) = listener
                 .accept()
                 .await
@@ -4087,31 +4030,28 @@ async fn repeated_message_too_big_closes_keep_session_on_websocket() {
                 .await
                 .expect("WebSocket request")
                 .expect("valid WebSocket request");
+            let prelude = if index == 0 {
+                json!({"type": "codex.rate_limits"})
+            } else {
+                json!({"type": "response.created", "response": {
+                    "id": "resp_before_committed_close", "model": "gpt-5.4"
+                }})
+            };
             websocket
-                .send(Message::Text(
-                    json!({
-                        "type": "response.created",
-                        "response": {
-                            "id": "resp_before_committed_close",
-                            "model": "gpt-5.4"
-                        }
-                    })
-                    .to_string()
-                    .into(),
-                ))
+                .send(Message::text(prelude.to_string()))
                 .await
-                .expect("start WebSocket response");
-            websocket
-                .send(Message::Text(
-                    json!({
-                        "type": "response.output_text.delta",
-                        "delta": "partial output"
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await
-                .expect("send semantic WebSocket event");
+                .unwrap();
+            if index == 2 {
+                websocket
+                    .send(Message::text(
+                        json!({
+                            "type": "response.output_text.delta", "delta": "partial output"
+                        })
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+            }
             websocket
                 .close(Some(CloseFrame {
                     code: CloseCode::Size,
@@ -5365,6 +5305,15 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
 
 #[tokio::test]
 async fn advertised_size_fallback_preserves_next_request_websocket_for_all_credentials() {
+    check_request_size_fallback(true).await;
+}
+
+#[tokio::test]
+async fn early_size_close_preserves_next_request_websocket_for_all_credentials() {
+    check_request_size_fallback(false).await;
+}
+
+async fn check_request_size_fallback(advertised: bool) {
     for api_key in [false, true] {
         for downstream_websocket in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5373,13 +5322,31 @@ async fn advertised_size_fallback_preserves_next_request_websocket_for_all_crede
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut websocket =
                     crate::transport::accept_codex_test_websocket_with(socket, |_, response| {
-                        response
-                            .headers_mut()
-                            .insert("x-codex-websocket-max-message-bytes", "1".parse().unwrap());
+                        if advertised {
+                            response.headers_mut().insert(
+                                "x-codex-websocket-max-message-bytes",
+                                "1".parse().unwrap(),
+                            );
+                        }
                     })
                     .await;
-                while let Some(Ok(message)) = websocket.next().await {
-                    assert!(!message.is_text(), "size fallback must precede upload");
+                if advertised {
+                    while let Some(Ok(message)) = websocket.next().await {
+                        assert!(!message.is_text(), "advertised limit must precede upload");
+                    }
+                } else {
+                    assert!(websocket.next().await.unwrap().unwrap().is_text());
+                    // 慢上传可以超过发送前建连预算，上游明确拒绝后仍应完成本次 HTTP 恢复
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(31)).await;
+                    tokio::time::resume();
+                    websocket
+                        .close(Some(CloseFrame {
+                            code: CloseCode::Size,
+                            reason: "too large".into(),
+                        }))
+                        .await
+                        .unwrap();
                 }
                 let (mut http, _) = listener.accept().await.unwrap();
                 let request = crate::transport::read_http_request_with_body(&mut http).await;
@@ -5436,6 +5403,26 @@ async fn advertised_size_fallback_preserves_next_request_websocket_for_all_crede
                         json!(format!("ws_size_{index}")),
                     )]));
                 }
+                let request_context = RequestAttemptContext::new(
+                    ModelRequestId::new(format!("req_size_{index}")).unwrap(),
+                    ClientApiKeyId::new("key_openai_contract").unwrap(),
+                )
+                .with_request_location(Some(global_request_location()))
+                .with_connection_budget(
+                    gateway_core::engine::connection::ConnectionBudget::with_clock(|| {
+                        tokio::time::Instant::now().into_std()
+                    }),
+                );
+                let context = AttemptContext::new(
+                    request_context,
+                    NonZeroU32::MIN,
+                    SystemTime::now() + Duration::from_secs(120),
+                    account_policy(),
+                    AccountAttemptContext::new(BTreeSet::new(), None, None)
+                        .with_account_scope(contract_account_scope()),
+                    None,
+                    CancellationToken::new(),
+                );
                 let mut stream = Arc::clone(&provider)
                     .execute(
                         planned_request(
@@ -5464,19 +5451,18 @@ async fn advertised_size_fallback_preserves_next_request_websocket_for_all_crede
                                     ),
                             ),
                         ),
-                        context(&format!("req_size_{index}"), CancellationToken::new()),
+                        context,
                     )
                     .await
                     .unwrap();
                 let mut completed = false;
                 while let Some(event) = stream.next().await {
                     let event = event.unwrap();
-                    if let Some(state) = event.session_update() {
-                        assert_eq!(state.prefers_websocket_reconnect(), index == 0);
-                    }
-                    completed |= event
+                    let terminal = event
                         .wire_event()
                         .is_some_and(|wire| wire.event_type() == Some("response.completed"));
+                    assert_eq!(event.prefers_websocket_reconnect(), terminal && index == 0);
+                    completed |= terminal;
                 }
                 assert!(completed);
             }
@@ -5486,17 +5472,25 @@ async fn advertised_size_fallback_preserves_next_request_websocket_for_all_crede
 }
 
 #[tokio::test]
-async fn advertised_size_limit_on_reused_connection_requests_client_replay_before_send() {
+async fn size_rejection_on_reused_connection_requests_client_replay() {
+    for advertised in [true, false] {
+        check_oversized_continuation(advertised).await;
+    }
+}
+
+async fn check_oversized_continuation(advertised: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut websocket =
             crate::transport::accept_codex_test_websocket_with(socket, |_, response| {
-                response.headers_mut().insert(
-                    "x-codex-websocket-max-message-bytes",
-                    "2048".parse().unwrap(),
-                );
+                if advertised {
+                    response.headers_mut().insert(
+                        "x-codex-websocket-max-message-bytes",
+                        "2048".parse().unwrap(),
+                    );
+                }
             })
             .await;
         assert!(websocket.next().await.unwrap().unwrap().is_text());
@@ -5506,11 +5500,19 @@ async fn advertised_size_limit_on_reused_connection_requests_client_replay_befor
             ))
             .await
             .unwrap();
-        while let Some(Ok(message)) = websocket.next().await {
-            assert!(
-                !message.is_text(),
-                "oversized continuation must not be uploaded"
-            );
+        if advertised {
+            while let Some(Ok(message)) = websocket.next().await {
+                assert!(!message.is_text(), "advertised limit must precede upload");
+            }
+        } else {
+            assert!(websocket.next().await.unwrap().unwrap().is_text());
+            websocket
+                .close(Some(CloseFrame {
+                    code: CloseCode::Size,
+                    reason: "too large".into(),
+                }))
+                .await
+                .unwrap();
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(100), listener.accept())
@@ -5595,7 +5597,14 @@ async fn advertised_size_limit_on_reused_connection_requests_client_replay_befor
         error.kind(),
         ProviderErrorKind::ContinuationRecoveryRequired
     );
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert_eq!(
+        error.send_state(),
+        if advertised {
+            UpstreamSendState::NotSent
+        } else {
+            UpstreamSendState::Ambiguous
+        }
+    );
     assert_eq!(
         error.continuation_unavailable_reason(),
         Some("transport_payload_too_large")
@@ -5609,7 +5618,13 @@ async fn advertised_size_limit_on_reused_connection_requests_client_replay_befor
         Some("previous_response_not_found")
     );
     assert!(error.upstream_status().is_none());
-    assert!(error.raw_upstream_error().is_none());
+    if advertised {
+        assert!(error.raw_upstream_error().is_none());
+    } else {
+        let close: Value =
+            serde_json::from_str(error.raw_upstream_error().unwrap().as_str()).unwrap();
+        assert_eq!(close["code"], 1009);
+    }
     assert!(!error.allows_pre_delivery_retry());
     drop(continuation);
     server.await.unwrap();
@@ -5722,12 +5737,12 @@ async fn oversized_websocket_http_response_continues_with_client_tool_history_re
         if let Some(wire) = event.wire_event()
             && wire.event_type() == Some("response.completed")
         {
+            assert!(event.prefers_websocket_reconnect());
             output = wire.data().pointer("/response/output").cloned();
         }
     }
     drop(first);
     let state = state.expect("HTTP response publishes replay requirement");
-    assert!(state.prefers_websocket_reconnect());
     assert_eq!(state.payload()["continuation_scope"], "replay_required");
     let tool_output =
         json!({"type": "function_call_output", "call_id": "call_large", "output": "done"});
@@ -5740,30 +5755,39 @@ async fn oversized_websocket_http_response_continues_with_client_tool_history_re
         ),
         ("store".to_owned(), json!(false)),
     ]);
-    let error = Arc::clone(&provider)
-        .execute(
-            planned_request("openai", ws_operation(delta, "ws_first", Some(state))),
-            pinned_continuation_context(
-                "req_large_ws_delta",
-                "acct_provider_contract",
-                "resp_large_ws_http",
-                "resp_large_ws_http",
-                1,
-                ContinuationAttempt::Native,
-            ),
-        )
-        .await
-        .err()
-        .expect("HTTP store=false delta requires client replay");
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    assert_eq!(
-        error.client_visible_upstream_error().unwrap().code(),
-        Some("previous_response_not_found")
-    );
-    assert_eq!(
-        error.continuation_recovery_disposition(),
-        Some(ContinuationRecoveryDisposition::ClientReplayRequired)
-    );
+    let http_delta = GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai", delta.clone()).unwrap(),
+    )
+    .with_provider_session_state(state.clone());
+    for operation in [
+        ws_operation(delta, "ws_first", Some(state)),
+        Operation::Generate(http_delta),
+    ] {
+        let error = Arc::clone(&provider)
+            .execute(
+                planned_request("openai", operation),
+                pinned_continuation_context(
+                    "req_large_ws_delta",
+                    "acct_provider_contract",
+                    "resp_large_ws_http",
+                    "resp_large_ws_http",
+                    1,
+                    ContinuationAttempt::Native,
+                ),
+            )
+            .await
+            .err()
+            .expect("HTTP store=false delta requires client replay");
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(
+            error.client_visible_upstream_error().unwrap().code(),
+            Some("previous_response_not_found")
+        );
+        assert_eq!(
+            error.continuation_recovery_disposition(),
+            Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+        );
+    }
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
     let input = body.get_mut("input").unwrap().as_array_mut().unwrap();
@@ -6334,6 +6358,110 @@ async fn opaque_provider_options_do_not_change_openai_account_selection() {
 
     assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+}
+
+#[tokio::test]
+async fn runtime_routing_headers_override_request_identity_and_clear_when_unset() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let selection = OpaqueProviderData::new(
+        json!({
+            "client":"cli", "platform":"linux", "versionMode":"fixed", "codexVersion":"1.0.0"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    let profile = provider.resolve_request_profile(&selection).unwrap();
+    let mut stale_profile = profile.expose_to_provider().clone();
+    stale_profile.insert("residency".into(), json!("stale-region"));
+    for (index, profile) in [None, Some(OpaqueProviderData::new(stale_profile))]
+        .into_iter()
+        .enumerate()
+    {
+        let settings = if index == 0 {
+            gateway_core::settings::OpenAiRequestSettings {
+                account_routing_override: Some("us_cr".to_owned()),
+                ..Default::default()
+            }
+        } else {
+            gateway_core::settings::OpenAiRequestSettings {
+                residency: None,
+                account_routing_override: None,
+                ..Default::default()
+            }
+        };
+        let context = AttemptContext::new(
+            RequestAttemptContext::new(
+                ModelRequestId::new(format!("req_routing_{index}")).unwrap(),
+                ClientApiKeyId::new("key_routing").unwrap(),
+            )
+            .with_openai_request_settings(settings)
+            .with_request_profile(profile),
+            NonZeroU32::new(1).unwrap(),
+            SystemTime::now() + Duration::from_secs(30),
+            account_policy(),
+            AccountAttemptContext::new(
+                BTreeSet::new(),
+                Some(ProviderAccountId::new("acct_provider_contract").unwrap()),
+                None,
+            )
+            .with_account_scope(contract_account_scope()),
+            None,
+            CancellationToken::new(),
+        );
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            json!({"model":"gpt-5.4","input":"hello"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("use_websocket".into(), json!(false))]));
+        let mut stream = Arc::clone(&provider)
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                ),
+                context,
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].headers["x-openai-internal-codex-residency"],
+        "us"
+    );
+    assert_eq!(
+        requests[0].headers["x-openai-account-routing-override"],
+        "us_cr"
+    );
+    assert!(
+        !requests[1]
+            .headers
+            .contains_key("x-openai-internal-codex-residency")
+    );
+    assert!(
+        !requests[1]
+            .headers
+            .contains_key("x-openai-account-routing-override")
+    );
 }
 
 const KEY_INSTALLATION_SEED: &str = "3b11bc82-c666-417d-b9ff-2a34fd040385";
@@ -7463,7 +7591,7 @@ async fn relaxed_mode_skips_cache_preferences() {
                 "req_affinity_key",
                 contract_account_scope(),
                 account_policy()
-                    .with_openai_account_affinity(gateway_core::account::AccountAffinity::Relaxed),
+                    .with_account_affinity(gateway_core::account::AccountAffinity::Relaxed),
             ),
         )
         .await
@@ -8925,6 +9053,14 @@ async fn official_usage_limit_failure_persists_fact_without_fabricating_usage() 
         account.quota().evidence(),
         Some(QuotaEvidence::UsageLimitReached)
     );
+    assert_eq!(
+        account.quota().reset_at(),
+        Some(
+            chrono::DateTime::from_timestamp(reset_at, 0)
+                .unwrap()
+                .into()
+        )
+    );
     let projected = store
         .get_quotas(&[account.id().clone()])
         .await
@@ -9199,27 +9335,62 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
 #[tokio::test]
 async fn request_rejections_should_not_retry_or_cool_down_accounts() {
     use gateway_core::provider_ports::ProviderCooldownPort as _;
-    for (use_websocket, (code, expected_kind)) in [false, true].into_iter().flat_map(|websocket| {
-        [
-            ("flex_unavailable", ProviderErrorKind::Unavailable),
-            ("turn_rate_limit_exceeded", ProviderErrorKind::RateLimited),
-        ]
-        .map(|case| (websocket, case))
-    }) {
+    use provider_openai::credential::ResponsesTransport;
+    for (use_websocket, (code, error_type, expected_kind)) in
+        [false, true].into_iter().flat_map(|websocket| {
+            [
+                (
+                    "flex_unavailable",
+                    "resource_unavailable",
+                    ProviderErrorKind::Unavailable,
+                ),
+                (
+                    "turn_rate_limit_exceeded",
+                    "rate_limit_error",
+                    ProviderErrorKind::RateLimited,
+                ),
+                (
+                    "api_key_spend_limit_exceeded",
+                    "insufficient_quota",
+                    ProviderErrorKind::QuotaExhausted,
+                ),
+                (
+                    "project_spend_limit_exceeded",
+                    "insufficient_quota",
+                    ProviderErrorKind::QuotaExhausted,
+                ),
+                (
+                    "organization_spend_limit_exceeded",
+                    "insufficient_quota",
+                    ProviderErrorKind::QuotaExhausted,
+                ),
+            ]
+            .map(|case| (websocket, case))
+        })
+    {
         let store = Arc::new(MemoryAccountStore::default());
         let account_id = "acct_provider_contract";
-        create_account(&store, account_id).await;
         let cooldowns = Arc::new(MemoryCooldownPort::new());
         let server = MockServer::start().await;
-        let error_type = if code == "turn_rate_limit_exceeded" {
-            "rate_limit_error"
+        let spend_limit = expected_kind == ProviderErrorKind::QuotaExhausted;
+        let endpoint = if spend_limit {
+            let transport = if use_websocket {
+                ResponsesTransport::PreferWebsocket
+            } else {
+                ResponsesTransport::Http
+            };
+            store
+                .seed_api_key(account_id, server.uri(), transport)
+                .await;
+            "/responses"
         } else {
-            "resource_unavailable"
+            create_account(&store, account_id).await;
+            "/codex/responses"
         };
         let body =
             json!({"error":{"type":error_type,"code":code,"message":"Retry this request later."}});
         Mock::given(method(if use_websocket { "GET" } else { "POST" }))
-            .and(path("/codex/responses"))
+            .and(path(endpoint))
             .respond_with(
                 ResponseTemplate::new(429)
                     .insert_header("retry-after", "300")
@@ -9267,7 +9438,14 @@ async fn request_rejections_should_not_retry_or_cool_down_accounts() {
         );
         let account = store.account(account_id).unwrap();
         assert_eq!(account.credential_state(), CredentialState::Ready);
-        assert_eq!(account.quota().access(), QuotaAccessState::Unknown);
+        assert_eq!(
+            account.quota().access(),
+            if spend_limit {
+                QuotaAccessState::Exhausted
+            } else {
+                QuotaAccessState::Unknown
+            }
+        );
         assert!(cooldowns.read(account.id()).await.unwrap().is_none());
     }
 }
@@ -9548,6 +9726,18 @@ async fn stream_failures_preserve_error_fields_independent_of_retry_classificati
                     false,
                 ),
                 (
+                    "project_spend_limit_exceeded",
+                    "Project spending limit reached.",
+                    ProviderErrorKind::QuotaExhausted,
+                    false,
+                ),
+                (
+                    "organization_spend_limit_exceeded",
+                    "Organization spending limit reached.",
+                    ProviderErrorKind::QuotaExhausted,
+                    false,
+                ),
+                (
                     "unsupported_parameter",
                     "Hosted tool 'web_search' requires authorization and metering that are not supported by rustponsesapi.",
                     ProviderErrorKind::InvalidRequest,
@@ -9591,7 +9781,9 @@ async fn stream_failures_preserve_error_fields_independent_of_retry_classificati
                     "type":"invalid_request_error","code":code,"message":message,"param":"tools"
                 }});
             }
-            if code == "turn_rate_limit_exceeded" {
+            if code == "organization_spend_limit_exceeded" {
+                original = json!({"type":"error","error":{"code":code,"message":message,"headers":{"retry-after":"7"}}});
+            } else if code == "turn_rate_limit_exceeded" || expected_kind == ProviderErrorKind::QuotaExhausted {
                 original["response"]["error"]["headers"] = json!({"retry-after": "7"});
             }
             let expected_status = original["status"]
@@ -9673,9 +9865,12 @@ async fn stream_failures_preserve_error_fields_independent_of_retry_classificati
             );
             assert_eq!(error.replay_is_safe(), capacity && !semantic_output);
             assert_eq!(error.upstream_status(), expected_status);
-            if code == "turn_rate_limit_exceeded" {
+            if code == "turn_rate_limit_exceeded" || expected_kind == ProviderErrorKind::QuotaExhausted {
                 assert!(error.retry_is_prohibited());
                 assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+            }
+            if expected_kind == ProviderErrorKind::QuotaExhausted {
+                assert_eq!(store.account("acct_provider_contract").unwrap().quota().access(), QuotaAccessState::Exhausted);
             }
             assert_eq!(
                 error.pre_delivery_retry().is_some(),
@@ -11028,7 +11223,7 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
         .query_client_model_catalog(
             &ClientApiKeyId::new("key_catalog").unwrap(),
             &scope,
-            "codex",
+            "openai",
             "0.154.0",
             None,
         )
@@ -11946,7 +12141,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
             .query_client_model_catalog(
                 &ClientApiKeyId::new("key_catalog").unwrap(),
                 &contract_account_scope(),
-                "codex",
+                "openai",
                 "1.0.0",
                 None,
             )
@@ -12389,6 +12584,7 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
     for use_websocket in [false, true] {
         for (status, code, projects_replay) in [
             (429, "usage_limit_reached", true),
+            (429, "project_spend_limit_exceeded", false),
             (402, "insufficient_quota", true),
             (429, "quota_exceeded", false),
             (429, "rate_limit_exceeded", false),
@@ -12481,6 +12677,7 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
 
 #[tokio::test]
 async fn quota_continuation_stream_rejection_only_projects_before_delivery() {
+    let reset_at = 1_900_000_000;
     for use_websocket in [false, true] {
         for semantic_output in [false, true] {
             for native_continuation in [false, true] {
@@ -12492,7 +12689,10 @@ async fn quota_continuation_stream_rejection_only_projects_before_delivery() {
                 if semantic_output {
                     events.push(json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hello"}));
                 }
-                let original = json!({"type":"response.failed","response":{"id":"resp_quota","error":{"code":"usage_limit_reached","message":"You have reached your usage limit."}}});
+                let original = json!({"type":"response.failed","response":{"id":"resp_quota","error":{
+                    "code":"usage_limit_reached", "message":"You have reached your usage limit.",
+                    "resets_at": reset_at, "limit_window_minutes": 300
+                }}});
                 events.push(original.clone());
                 let (base_url, _http_server, websocket_server) = if use_websocket {
                     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -12561,6 +12761,12 @@ async fn quota_continuation_stream_rejection_only_projects_before_delivery() {
                     }
                 };
                 assert_eq!(error.kind(), ProviderErrorKind::QuotaExhausted);
+                let quota = store.account("acct_provider_contract").unwrap().quota();
+                assert_eq!(
+                    quota.reset_at(),
+                    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(reset_at))
+                );
+                assert_eq!(quota.limit_window_minutes(), Some(300));
                 assert_eq!(error.send_state(), UpstreamSendState::Sent);
                 assert_eq!(error.replay_is_safe(), !semantic_output);
                 assert_eq!(
@@ -13507,10 +13713,12 @@ async fn downstream_client_markers_preserve_instruction_content() {
             )]);
             let sent = capture_client_request(body.clone(), context, api_key).await;
             let mut expected = body;
-            expected.insert(
-                "request_country".to_owned(),
-                json!(global_request_location().country),
-            );
+            if !api_key {
+                expected.insert(
+                    "request_country".to_owned(),
+                    json!(global_request_location().country),
+                );
+            }
             assert_eq!(sent, expected);
         }
     }

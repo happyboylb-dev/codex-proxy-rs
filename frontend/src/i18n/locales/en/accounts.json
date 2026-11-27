@@ -19,6 +19,10 @@
     },
     "quota": {
       "general": "General quota",
+      "groups": {
+        "geminiModels": "Gemini models",
+        "claudeGptModels": "Claude and GPT models"
+      },
       "usageInThisWindow": "Usage in this window: {localUsageDisplay}",
       "quotaUsed": "Quota used: {rate}",
       "resets": "Resets: {resetAtDisplay}",
@@ -49,6 +53,7 @@
       "forecastWeeklyMonthlyQuota": "Forecast weekly/monthly quota",
       "queryUnsupported": "Upstream quota queries are not supported",
       "quotaDetails": "Quota details",
+      "quotaManagement": "Quota management",
       "viewDetails": "View {detailTitle} details",
       "details": "{detailTitle} details",
       "statisticalMethod": "Statistical method",
@@ -151,7 +156,6 @@
     },
     "credentials": {
       "accountName": "Account name",
-      "enterUpstreamName": "Enter the upstream name",
       "baseUrlHelp": "Enter the API base URL, endpoint paths are appended automatically",
       "apiPrefix": "API prefix",
       "apiKeyPlaceholder": "Leave blank to keep the current key",
@@ -160,7 +164,6 @@
       "transportLabel": "Transport",
       "webSocketHelp": "WS requires upstream support for Responses WebSocket",
       "messagesTransportHelp": "Messages upstreams use HTTP/SSE",
-      "nameRequired": "Enter an account name",
       "validation": {
         "urlLength": "Upstream API URL must not exceed 2,048 characters",
         "urlFormat": "Enter an HTTP or HTTPS URL without credentials, query parameters, or a fragment",
@@ -238,7 +241,7 @@
       "upstreamCatalog": "Upstream catalog",
       "selectAll": "Select all",
       "deselectAll": "Deselect all",
-      "addToDenylistHint": "Saving blocks this ID on the account",
+      "addToDenylistHint": "Add and save to block this model",
       "loadingModel": "Loading model",
       "noModels": "No models",
       "selectOrAddAtLeastOneModel": "Please select or add at least one model",
@@ -302,6 +305,7 @@
     "actions": {
       "deleteAccount": "Delete account",
       "moreActions": "More actions",
+      "discoverPeer": "Detect CPR Link",
       "disableScheduling": "Disable",
       "enableScheduling": "Enable",
       "refreshToken": "Refresh token",
@@ -309,7 +313,7 @@
       "downloadModelCatalog": "Download model catalog",
       "restoreState": "Reset status",
       "staleSelection": "Selected account data is out of date, select the accounts again",
-      "exportUnsupported": "Some selected accounts belong to providers that do not support export",
+      "exportUnsupported": "Some selected accounts do not support credential export",
       "deleted": "Account deleted",
       "deletedAccountDeletedAccounts": "Deleted {count} account | Deleted {count} accounts",
       "partialDeletion": "Deleted {count} accounts, the remaining accounts were not deleted: {value}",
@@ -341,7 +345,6 @@
       "tokensStructure": "Token usage",
       "cacheRead": "Cache read",
       "reasoning": "Reasoning",
-      "cacheWrites": "Cache writes",
       "modelUsageRanking": "Model usage",
       "totalTokens": "Total tokens",
       "totalCharge": "Total cost",
@@ -349,6 +352,7 @@
       "noModelUsageYet": "No model usage yet",
       "windows": {
         "daily": "Daily usage",
+        "recentWeek": "Last 7 days",
         "general": "Total usage",
         "weekly": "Weekly usage",
         "monthly": "Monthly usage",
@@ -388,6 +392,8 @@
       "callbackLabel": "Callback URL or authorization code",
       "callbackAddress": "Callback address",
       "callbackPlaceholder": "Callback URL, ?code=...&state=..., or authorization code",
+      "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar.",
+      "fullCallbackPlaceholder": "Paste the full callback URL containing code and state",
       "callbackHelp": "Open the authorization link, authorize in your browser, then paste the callback URL or authorization code",
       "pasteOneAccessTokenPerLine": "Paste one Access token per line",
       "pasteOneRefreshTokenPerLine": "Paste one Refresh token per line",
@@ -565,7 +571,6 @@
       "weeklyThreshold": "Weekly quota remaining ≤ {percent}%",
       "minutesInAdvance": "{leadMinutes} min in advance",
       "nextUse": "Scheduled expiry use: {nextConsumeAtDisplay}",
-      "limitReset": "Limit reset",
       "confirmLastReset": "Confirm last reset",
       "confirmResetAmount": "Confirm reset amount",
       "pendingAction": "View reset credits, an operation is awaiting confirmation",

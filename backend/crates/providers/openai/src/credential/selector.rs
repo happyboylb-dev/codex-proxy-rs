@@ -14,7 +14,8 @@ use gateway_core::account::{
     AccountCooldownKind, AccountErrorReason, AccountFeedbackStats, AccountModelAccessMode,
     AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker, AccountSelectionContext,
     AccountSelectionPolicy, AccountSelector, AccountStatus, CredentialState,
-    PreferredAccountSelection, ProviderAccount, ProviderAccountId, QuotaEvidence, RotationStrategy,
+    PreferredAccountSelection, ProviderAccount, ProviderAccountId, QuotaEvidence, QuotaState,
+    RotationStrategy,
 };
 use gateway_core::concurrency::{
     CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue, QueueRejection, WaitPriority,
@@ -74,10 +75,14 @@ pub enum CodexAccountFailure {
     Banned,
     /// 账号信用额度已耗尽
     QuotaExhausted,
+    /// 当前凭据被上游支出上限拒绝，其他凭据的归属未知
+    SpendLimitExceeded,
     /// 当前用量窗口已耗尽；到重置时间后可自动恢复
     UsageLimitExhausted {
         /// 上游返回的窗口绝对重置时刻
         reset_at: Option<SystemTime>,
+        /// 上游明确指出的通用窗口时长
+        window_minutes: Option<u16>,
     },
     /// 账号触发临时用量限制
     RateLimited {
@@ -107,6 +112,7 @@ enum CookieRecovery {
 }
 
 pub struct SelectCodexCredential<'a> {
+    pub protocol: &'a str,
     pub upstream_model: &'a str,
     pub request_url: &'a Url,
     pub attempt: &'a AttemptContext,
@@ -121,6 +127,7 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
 }
 
 struct CredentialSelectionInput<'a> {
+    native_protocol: NativeProtocol,
     managed_upstream: bool,
     requires_websocket: bool,
     request_url: &'a Url,
@@ -345,6 +352,7 @@ impl CodexCredentialSelector {
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
             managed_upstream: false,
+            native_protocol: NativeProtocol::for_source(request.protocol),
             requires_websocket: false,
             request_url: request.request_url,
             attempt: request.attempt,
@@ -405,6 +413,7 @@ impl CodexCredentialSelector {
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
             managed_upstream: true,
+            native_protocol: NativeProtocol::for_source(request.protocol),
             requires_websocket,
             request_url: request.request_url,
             attempt: request.attempt,
@@ -424,7 +433,7 @@ impl CodexCredentialSelector {
     ///
     /// 此处只复用既有亲和与 cyber-policy 端口，不再次选号；冲突必须在发送前失败，
     /// 避免同一 attempt 持有旧租约时重入账号选择
-    pub(crate) async fn validate_translated_selection(
+    pub(crate) async fn validate_selected_affinity(
         &self,
         lease: &mut CodexCredentialLease,
         session_affinity: Option<&CodexSessionAffinity>,
@@ -444,7 +453,7 @@ impl CodexCredentialSelector {
                         key: affinity.key(),
                         expected: current.as_ref(),
                         account: &selected_account,
-                        ttl: policy.openai_session_affinity_ttl(),
+                        ttl: policy.session_affinity_ttl(),
                     }))
                     .await?
             {
@@ -478,6 +487,7 @@ impl CodexCredentialSelector {
         request: &SelectCodexProviderEndpointCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            native_protocol: NativeProtocol::Fixed(ApiKeyProtocol::Responses),
             managed_upstream: false,
             requires_websocket: false,
             request_url: request.request_url,
@@ -497,7 +507,7 @@ impl CodexCredentialSelector {
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let policy = request.attempt.account_selection_policy();
         let follow_only = !request.attempt.is_diagnostic_required_account()
-            && policy.openai_account_affinity() == AccountAffinity::Strict
+            && policy.account_affinity() == AccountAffinity::Strict
             && request
                 .session_affinity_observation
                 .is_some_and(CodexSessionAffinity::follow_only);
@@ -594,7 +604,7 @@ impl CodexCredentialSelector {
                 .collect());
         }
         if diagnostic {
-            return Ok(self.repository.list_for_provider().await?);
+            return Ok(self.repository.list_for_provider(false).await?);
         }
         let account_ids: Vec<_> = attempt
             .account_scope()
@@ -714,7 +724,7 @@ impl CodexCredentialSelector {
         let affinity_mode = request
             .attempt
             .account_selection_policy()
-            .openai_account_affinity();
+            .account_affinity();
         if follow_only {
             // 关闭普通账号排队不能放开后代线程换号，沿用队列时间设置并保留有界人数
             queue_policy.max_waiting = if queue_policy.max_waiting == 0 {
@@ -875,6 +885,15 @@ impl CodexCredentialSelector {
                     only_account,
                 )
                 .await?;
+            let image_primary = binding
+                .as_ref()
+                .filter(|_| {
+                    matches!(model, CodexSelectionModel::Image(_))
+                        && affinity_mode == AccountAffinity::Strict
+                        && pinned_account.is_none()
+                })
+                .map(ProviderSessionBinding::account_id)
+                .filter(|id| accounts.iter().any(|account| account.id() == *id));
             let mut model_access_rejected = 0_usize;
             let accounts = accounts
                 .into_iter()
@@ -945,15 +964,29 @@ impl CodexCredentialSelector {
                     }
                     native_accounts.insert(account.id().clone());
                 }
-                let endpoint_requires_responses =
-                    !matches!(model, CodexSelectionModel::Requested(_))
-                        && account.authentication_kind()
-                            == super::CODEX_AUTHENTICATION_KIND_API_KEY;
+                if adapter.is_none()
+                    && matches!(request.native_protocol, NativeProtocol::Unsupported)
+                {
+                    continue;
+                }
+                let required_protocol = match request.native_protocol {
+                    NativeProtocol::Fixed(protocol) => Some(protocol),
+                    NativeProtocol::Chat | NativeProtocol::Unsupported => None,
+                };
+                // OAuth 的原生协议固定，只有 API Key 需要读取与 revision 绑定的协议配置
+                if adapter.is_none()
+                    && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                    && required_protocol == Some(ApiKeyProtocol::Messages)
+                {
+                    continue;
+                }
+                let check_protocol = required_protocol.is_some()
+                    && account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
                 let check_ws = request.requires_websocket
                     && pinned_account.as_ref().is_none_or(|id| id == account.id());
-                if adapter.is_none() && (endpoint_requires_responses || check_ws) {
+                if adapter.is_none() && (check_protocol || check_ws) {
                     // 只复用同 revision 的协议类型；选中后仍以完整账号快照重读凭据
-                    if endpoint_requires_responses && !check_ws {
+                    if check_protocol && !check_ws {
                         let cached = self
                             .endpoint_protocols
                             .lock()
@@ -962,7 +995,7 @@ impl CodexCredentialSelector {
                             .copied()
                             .filter(|(rev, _)| *rev == account.revision());
                         if let Some((_, protocol)) = cached {
-                            if protocol == ApiKeyProtocol::Responses {
+                            if Some(protocol) == required_protocol {
                                 eligible.push(account);
                             }
                             continue;
@@ -990,7 +1023,7 @@ impl CodexCredentialSelector {
                         }
                         Err(error) => return Err(error.into()),
                     };
-                    if endpoint_requires_responses {
+                    if check_protocol {
                         self.endpoint_protocols
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1001,9 +1034,9 @@ impl CodexCredentialSelector {
                     }
                     if (request.requires_websocket
                         && runtime.transport == super::ResponsesTransport::Http)
-                        || (endpoint_requires_responses
-                            && runtime.authentication.api_protocol()
-                                == super::ApiKeyProtocol::Messages)
+                        || required_protocol.is_some_and(|protocol| {
+                            runtime.authentication.api_protocol() != protocol
+                        })
                     {
                         continue;
                     }
@@ -1030,6 +1063,14 @@ impl CodexCredentialSelector {
                 .iter()
                 .map(|account| account.id().clone())
                 .collect::<Vec<_>>();
+            // 主账号在授权池内，但未通过 Images 的模型、套餐或协议筛选时，只为本次图片借号
+            let image_primary_to_keep = image_primary.filter(|id| !account_ids.contains(id));
+            if image_primary_to_keep.is_some() && queued_account.is_some() {
+                // 排队期间主账号的资格可能变化，先恢复完整候选再找可用的生图账号
+                refresh_candidates = true;
+                continue 'capacity;
+            }
+            let follow_only = follow_only && image_primary_to_keep.is_none();
             let rate_limits = if diagnostic {
                 HashMap::new()
             } else {
@@ -1508,7 +1549,7 @@ impl CodexCredentialSelector {
                     }
                     ProviderLeaseAcquisition::Acquired(guard) => guard,
                 };
-                let mut binding_account = account.id();
+                let mut binding_account = image_primary_to_keep.unwrap_or(account.id());
                 if affinity_mode == AccountAffinity::Preferred
                     && let Some(primary) = binding.as_ref()
                     && (primary.account_id() == account.id()
@@ -1523,7 +1564,7 @@ impl CodexCredentialSelector {
                     key,
                     expected: binding.as_ref(),
                     account: binding_account,
-                    ttl: policy.openai_session_affinity_ttl(),
+                    ttl: policy.session_affinity_ttl(),
                 });
                 // 插件委托与普通内置选号共享轮询，显式选择、亲和命中及等待不消耗位置
                 let admission = match assignment_cursor {
@@ -1684,7 +1725,7 @@ impl CodexCredentialSelector {
         .map(|alias| alias.map(|alias| CodexSessionAffinity::from_turn_alias(turn.clone(), alias)))
     }
 
-    async fn lookup_session_affinity(
+    pub(crate) async fn lookup_session_affinity(
         &self,
         key: &ProviderSessionAffinityKey,
     ) -> Result<Option<ProviderSessionBinding>, CredentialSelectionError> {
@@ -1968,16 +2009,29 @@ impl CodexCredentialSelector {
             }
             CodexAccountFailure::QuotaExhausted => self
                 .quota
-                .record_confirmed_exhaustion(account, QuotaEvidence::PaymentRequired, None, now)
+                .record_confirmed_exhaustion(
+                    account,
+                    QuotaState::exhausted(QuotaEvidence::PaymentRequired, now, None),
+                )
                 .await
                 .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source))),
-            CodexAccountFailure::UsageLimitExhausted { reset_at } => self
+            CodexAccountFailure::SpendLimitExceeded => self
                 .quota
                 .record_confirmed_exhaustion(
                     account,
-                    QuotaEvidence::UsageLimitReached,
-                    reset_at,
-                    now,
+                    QuotaState::exhausted(QuotaEvidence::ProviderDenied, now, None),
+                )
+                .await
+                .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source))),
+            CodexAccountFailure::UsageLimitExhausted {
+                reset_at,
+                window_minutes,
+            } => self
+                .quota
+                .record_confirmed_exhaustion(
+                    account,
+                    QuotaState::exhausted(QuotaEvidence::UsageLimitReached, now, reset_at)
+                        .with_limit_window_minutes(window_minutes),
                 )
                 .await
                 .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source))),
@@ -2447,5 +2501,26 @@ fn minimum_duration(current: Option<Duration>, candidate: Option<Duration>) -> O
         (Some(current), Some(candidate)) => Some(current.min(candidate)),
         (Some(current), None) => Some(current),
         (None, candidate) => candidate,
+    }
+}
+
+// 原生资格在账号边界检查，显式插件适配拥有自己的输入协议
+#[derive(Clone, Copy)]
+enum NativeProtocol {
+    Fixed(ApiKeyProtocol),
+    Chat,
+    Unsupported,
+}
+
+impl NativeProtocol {
+    fn for_source(protocol: &str) -> Self {
+        match protocol {
+            gateway_protocol::openai::OPENAI_PROTOCOL => Self::Fixed(ApiKeyProtocol::Responses),
+            gateway_protocol::anthropic::ANTHROPIC_PROTOCOL | "token-count" => {
+                Self::Fixed(ApiKeyProtocol::Messages)
+            }
+            gateway_protocol::chat_completions::CHAT_PROTOCOL => Self::Chat,
+            _ => Self::Unsupported,
+        }
     }
 }

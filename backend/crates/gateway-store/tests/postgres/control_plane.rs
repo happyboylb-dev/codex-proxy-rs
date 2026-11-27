@@ -39,11 +39,18 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
         },
     };
     let mut customized = replacement("first", 1800);
-    customized.settings.openai_oauth_guardian_review_model = Some(false);
-    customized.settings.openai_request_country =
-        Some(gateway_core::account::OpenAiRequestCountry::Custom {
-            country: "CA".into(),
-        });
+    customized
+        .settings
+        .values
+        .openai_request_settings
+        .oauth_guardian_review_model = false;
+    customized
+        .settings
+        .values
+        .openai_request_settings
+        .request_country = gateway_core::settings::OpenAiRequestCountry::Custom {
+        country: "CA".into(),
+    };
     let (first, second) = tokio::join!(
         repository.replace_control_plane(customized),
         repository.replace_control_plane(replacement("second", 7200)),
@@ -61,15 +68,7 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
     ));
     let current = repository.load_control_plane().await.unwrap().settings;
     assert_eq!(current.config_revision.get(), revision.get() + 1);
-    assert_eq!(
-        current.values.refresh_margin_seconds,
-        saved.values.refresh_margin_seconds
-    );
-    assert_eq!(
-        current.openai_oauth_guardian_review_model,
-        saved.openai_oauth_guardian_review_model
-    );
-    assert_eq!(current.openai_request_country, saved.openai_request_country);
+    assert_eq!(current.values, saved.values);
     let audit_count: i64 = sqlx::query_scalar(
         "select count(*) from admin_audit_events where action = 'settings.replace'",
     )
@@ -77,42 +76,30 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
     .await
     .unwrap();
     assert_eq!(audit_count, 1);
-    // API Key 更新也推进相同版本，旧设置快照不能复活已经替换的 Key
+    // 轮换密钥后仍可提交原设置草稿，同时保留新密钥。
     let mut key_audit = replacement("key", 3600).audit;
     key_audit.action = "settings.admin_key".into();
     repository
         .replace_admin_api_key(Some("new-test-key".into()), key_audit)
         .await
         .unwrap();
-    let mut stale = replacement("stale", 3600);
-    stale.expected_revision = saved.config_revision;
+    let mut draft = replacement("after-key", 3600);
+    draft.expected_revision = saved.config_revision;
+    let committed = repository
+        .replace_control_plane(draft.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        committed.settings.config_revision.get(),
+        saved.config_revision.get() + 2
+    );
     assert!(matches!(
-        repository.replace_control_plane(stale).await,
+        repository.replace_control_plane(draft).await,
         Err(StoreError::Conflict {
             kind: ConflictKind::StaleRevision,
             ..
         })
     ));
-    let mut fresh = replacement("fresh", 3600);
-    fresh.expected_revision = repository
-        .load_control_plane()
-        .await
-        .unwrap()
-        .settings
-        .config_revision;
-    let after_legacy_write = repository
-        .replace_control_plane(fresh)
-        .await
-        .unwrap()
-        .settings;
-    assert_eq!(
-        after_legacy_write.openai_oauth_guardian_review_model,
-        saved.openai_oauth_guardian_review_model
-    );
-    assert_eq!(
-        after_legacy_write.openai_request_country,
-        saved.openai_request_country
-    );
     assert_eq!(
         repository
             .load_control_plane()

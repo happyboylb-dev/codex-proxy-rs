@@ -26,7 +26,7 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
     key: 'model',
     label: t('accounts.concurrency.model'),
     kind: 'text',
-    size: 'md',
+    size: 'xl',
   },
   {
     key: 'requestCountDisplay',
@@ -74,7 +74,8 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
     key: 'lastUsedAt',
     label: t('accounts.fields.lastUsed'),
     kind: 'datetime',
-    size: 'md',
+    size: 'sm',
+    fixedWidth: true,
     align: 'right',
   },
 ])))
@@ -115,9 +116,9 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-z-blue-container px-3 py-2">
-          <span class="text-z-sm font-bold text-z-blue-on-container">{{ t('accounts.usage.cacheWrites') }}</span>
+          <span class="text-z-sm font-bold text-z-blue-on-container">{{ t('accounts.usage.total') }}</span>
           <strong class="font-mono text-z text-z-text">
-            {{ account.usage.cacheWriteInputTokensDisplay }}
+            {{ account.usage.totalTokensDisplay }}
           </strong>
         </div>
       </div>

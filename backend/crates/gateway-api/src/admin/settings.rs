@@ -1,6 +1,6 @@
-//! Runtime settings、旧设置页聚合投影与明文 Admin API Key wire
+//! 管理端运行设置、模型定价与 Admin API Key 的 HTTP 接口
 
-use crate::auth::SessionState;
+use crate::SessionState;
 
 use std::{collections::BTreeMap, fmt};
 
@@ -36,6 +36,8 @@ pub type ProviderRequestProfileUpdates =
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSettingsFields {
+    pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
+    pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
     pub request_location_enabled: bool,
     pub request_location: gateway_core::account::RequestLocation,
@@ -49,9 +51,9 @@ pub struct RuntimeSettingsFields {
     pub switch_account_on_queue_failure: bool,
     pub max_retry_after_seconds: u32,
     pub openai_guardian_reserved_concurrency: u32,
-    pub openai_account_affinity: gateway_core::account::AccountAffinity,
+    pub account_affinity: gateway_core::account::AccountAffinity,
     pub max_account_rotations: u32,
-    pub openai_session_affinity_ttl_hours: u32,
+    pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: gateway_core::account::SmartSchedulingConfig,
     pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
@@ -64,7 +66,6 @@ pub struct RuntimeSettingsFields {
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
-    #[serde(default)]
     pub reset_credit_on_low_weekly_quota: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
@@ -74,18 +75,12 @@ pub struct RuntimeSettingsFields {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSettingsView {
-    pub openai_oauth_guardian_review_model: bool,
-    pub openai_request_country: gateway_core::account::OpenAiRequestCountry,
     #[serde(flatten)]
     pub values: RuntimeSettingsFields,
     pub config_revision: u64,
     pub smart_scheduling_defaults: gateway_core::account::SmartSchedulingConfig,
     pub quota_reset_window_weights_defaults: gateway_core::account::ResetWindowWeights,
     pub provider_request_profiles: ProviderRequestProfiles,
-    /// 固定兼容字段；值始终从 provider_request_profiles 派生
-    pub openai_client_profile: Option<serde_json::Map<String, serde_json::Value>>,
-    /// 固定兼容字段；值始终从 provider_request_profiles 派生
-    pub xai_client_profile: Option<serde_json::Map<String, serde_json::Value>>,
     pub model_mappings: ModelMappings,
     pub rotation_strategy: String,
     pub updated_at: DateTime<Utc>,
@@ -96,21 +91,11 @@ pub struct RuntimeSettingsView {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateRuntimeSettingsRequest {
-    #[serde(default, deserialize_with = "deserialize_present_update")]
-    pub openai_oauth_guardian_review_model: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_present_update")]
-    pub openai_request_country: Option<gateway_core::account::OpenAiRequestCountry>,
     #[serde(flatten)]
     pub values: RuntimeSettingsFields,
     pub config_revision: u64,
     #[serde(default)]
     pub provider_request_profiles: ProviderRequestProfileUpdates,
-    /// 兼容既有 wire；与泛化字段冲突时拒绝整个请求
-    #[serde(default, deserialize_with = "deserialize_present_update")]
-    pub openai_client_profile: Option<serde_json::Map<String, serde_json::Value>>,
-    /// 兼容既有 wire；与泛化字段冲突时拒绝整个请求
-    #[serde(default, deserialize_with = "deserialize_present_update")]
-    pub xai_client_profile: Option<serde_json::Map<String, serde_json::Value>>,
     pub model_mappings: ModelMappings,
     pub rotation_strategy: String,
 }
@@ -118,7 +103,6 @@ pub struct UpdateRuntimeSettingsRequest {
 impl UpdateRuntimeSettingsRequest {
     /// 校验公共运行参数
     pub fn validate(&self) -> Result<(), WireValidationError> {
-        self.validate_request_country()?;
         validate_model_mappings(&self.model_mappings)?;
         if RotationStrategy::parse(&self.rotation_strategy).is_none() {
             return Err(WireValidationError::new("rotationStrategy"));
@@ -127,16 +111,10 @@ impl UpdateRuntimeSettingsRequest {
     }
 
     fn into_command(self) -> Result<ReplaceRuntimeSettings, WireValidationError> {
-        self.validate_request_country()?;
         validate_model_mappings(&self.model_mappings)?;
-        let request_profile_updates = normalize_request_profile_updates(
-            self.provider_request_profiles,
-            self.openai_client_profile,
-            self.xai_client_profile,
-        )?;
+        let request_profile_updates =
+            normalize_request_profile_updates(self.provider_request_profiles)?;
         Ok(ReplaceRuntimeSettings {
-            openai_oauth_guardian_review_model: self.openai_oauth_guardian_review_model,
-            openai_request_country: self.openai_request_country,
             expected_revision: gateway_admin::model::Revision::new(self.config_revision)
                 .map_err(|_| WireValidationError::new("configRevision"))?,
             request_profile_updates,
@@ -145,15 +123,6 @@ impl UpdateRuntimeSettingsRequest {
                 .ok_or_else(|| WireValidationError::new("rotationStrategy"))?,
             values: self.values.into_values()?,
         })
-    }
-
-    fn validate_request_country(&self) -> Result<(), WireValidationError> {
-        if let Some(policy) = &self.openai_request_country {
-            policy
-                .validate()
-                .map_err(|_| WireValidationError::new("openaiRequestCountry"))?;
-        }
-        Ok(())
     }
 }
 
@@ -166,10 +135,6 @@ impl From<(RuntimeSettings, crate::time::TimePresenter)> for RuntimeSettingsView
             .collect::<ProviderRequestProfiles>();
         Self {
             config_revision: settings.config_revision.get(),
-            openai_oauth_guardian_review_model: settings.openai_oauth_guardian_review_model,
-            openai_request_country: settings.openai_request_country,
-            openai_client_profile: provider_request_profiles.get("openai").cloned(),
-            xai_client_profile: provider_request_profiles.get("xai").cloned(),
             provider_request_profiles,
             model_mappings: wire_model_mappings(settings.model_mappings),
             smart_scheduling_defaults: gateway_core::account::SmartSchedulingConfig::default(),
@@ -394,7 +359,7 @@ where
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(serde_json::json!({
-            "defaults": pricing.defaults, "overrides": pricing.overrides,
+            "supportedBands": pricing.supported_bands, "defaults": pricing.defaults, "overrides": pricing.overrides,
             "synced": pricing.synced, "syncedAt": pricing.synced_at,
             "syncedAtDisplay": pricing.synced_at.as_ref().map(|value| crate::time::TimePresenter::new(state.admin_services().timezone()).datetime(value)),
         })),
@@ -616,9 +581,14 @@ fn map_wire_error(error: WireValidationError) -> AdminError {
         "settingsUsageRetentionOverflow" => "用量记录保留天数不合法".to_owned(),
         "settingsOpsRetentionOverflow" => "运维事件保留天数不合法".to_owned(),
         "settingsAuditRetentionOverflow" => "审计记录保留天数不合法".to_owned(),
-        "openaiRequestCountry" => "自定义请求国家必须是两位大写 ASCII 字母".to_owned(),
+        "openaiRequestSettings.residency" | "openaiRequestSettings.accountRoutingOverride" => {
+            "数据驻留和账号路由必须是有效的单行请求头值".to_owned()
+        }
+        "openaiRequestSettings.requestCountry" => {
+            "自定义请求国家必须是两位大写 ASCII 字母".to_owned()
+        }
         "requestLocation" => "请求位置的国家代码、地区或城市不合法".to_owned(),
-        "providerRequestProfiles" => "服务商客户端身份配置无效或字段冲突".to_owned(),
+        "providerRequestProfiles" => "服务商客户端身份配置无效".to_owned(),
         "minCodexDesktopVersion" => "Codex Desktop 最低版本格式不合法".to_owned(),
         "minCodexCliVersion" => "Codex CLI 最低版本格式不合法".to_owned(),
         field => format!("{field} 字段不合法"),
@@ -632,15 +602,10 @@ fn map_service_error(error: gateway_admin::model::AdminError) -> AdminError {
 
 fn normalize_request_profile_updates(
     profiles: ProviderRequestProfileUpdates,
-    openai: Option<serde_json::Map<String, serde_json::Value>>,
-    xai: Option<serde_json::Map<String, serde_json::Value>>,
 ) -> Result<gateway_admin::model::settings::ProviderRequestProfileUpdates, WireValidationError> {
-    let mut normalized = profiles
+    profiles
         .into_iter()
         .map(|(provider, profile)| {
-            if !matches!(provider.as_str(), "openai" | "xai") {
-                return Err(WireValidationError::new("providerRequestProfiles"));
-            }
             let provider = gateway_core::routing::ProviderKind::new(provider)
                 .map_err(|_| WireValidationError::new("providerRequestProfiles"))?;
             Ok((
@@ -648,30 +613,7 @@ fn normalize_request_profile_updates(
                 profile.map(gateway_core::account::OpaqueProviderData::new),
             ))
         })
-        .collect::<Result<gateway_admin::model::settings::ProviderRequestProfileUpdates, _>>()?;
-    for (provider, profile) in [("openai", openai), ("xai", xai)] {
-        let Some(profile) = profile else {
-            continue;
-        };
-        let provider = gateway_core::routing::ProviderKind::new(provider)
-            .expect("static Provider kind is valid");
-        let profile = gateway_core::account::OpaqueProviderData::new(profile);
-        if normalized
-            .get(&provider)
-            .is_some_and(|current| current.as_ref() != Some(&profile))
-        {
-            return Err(WireValidationError::new("providerRequestProfiles"));
-        }
-        normalized.insert(provider, Some(profile));
-    }
-    Ok(normalized)
-}
-
-// 字段省略时保留已有配置；显式 null 不能清空设置
-fn deserialize_present_update<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
+        .collect()
 }
 
 async fn detect_location<S>(
@@ -768,6 +710,8 @@ impl RuntimeSettingsFields {
         self,
     ) -> Result<gateway_admin::model::settings::RuntimeSettingsValues, WireValidationError> {
         let values = gateway_admin::model::settings::RuntimeSettingsValues {
+            openai_websocket_pool: self.openai_websocket_pool,
+            openai_request_settings: self.openai_request_settings,
             codex_privacy_policy: self.codex_privacy_policy,
             request_location_enabled: self.request_location_enabled,
             request_location: self
@@ -786,9 +730,9 @@ impl RuntimeSettingsFields {
             switch_account_on_queue_failure: self.switch_account_on_queue_failure,
             max_retry_after_seconds: self.max_retry_after_seconds,
             openai_guardian_reserved_concurrency: self.openai_guardian_reserved_concurrency,
-            openai_account_affinity: self.openai_account_affinity,
+            account_affinity: self.account_affinity,
             max_account_rotations: self.max_account_rotations,
-            openai_session_affinity_ttl_hours: self.openai_session_affinity_ttl_hours,
+            session_affinity_ttl_hours: self.session_affinity_ttl_hours,
             responses_max_decompressed_body_bytes: self.responses_max_decompressed_body_bytes,
             smart_scheduling: self.smart_scheduling,
             quota_reset_window_weights: self.quota_reset_window_weights,
@@ -817,6 +761,8 @@ impl RuntimeSettingsFields {
 impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSettingsFields {
     fn from(settings: gateway_admin::model::settings::RuntimeSettingsValues) -> Self {
         crate::admin::settings::RuntimeSettingsFields {
+            openai_websocket_pool: settings.openai_websocket_pool,
+            openai_request_settings: settings.openai_request_settings,
             codex_privacy_policy: settings.codex_privacy_policy,
             request_location_enabled: settings.request_location_enabled,
             request_location: settings.request_location,
@@ -830,9 +776,9 @@ impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSett
             switch_account_on_queue_failure: settings.switch_account_on_queue_failure,
             max_retry_after_seconds: settings.max_retry_after_seconds,
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
-            openai_account_affinity: settings.openai_account_affinity,
+            account_affinity: settings.account_affinity,
             max_account_rotations: settings.max_account_rotations,
-            openai_session_affinity_ttl_hours: settings.openai_session_affinity_ttl_hours,
+            session_affinity_ttl_hours: settings.session_affinity_ttl_hours,
             responses_max_decompressed_body_bytes: settings.responses_max_decompressed_body_bytes,
             smart_scheduling: settings.smart_scheduling,
             quota_reset_window_weights: settings.quota_reset_window_weights,
@@ -870,9 +816,18 @@ fn settings_validation_error(field: &'static str) -> WireValidationError {
         "max_waiting_per_key" => "maxWaitingPerKey",
         "min_codex_cli_version" => "minCodexCliVersion",
         "min_codex_desktop_version" => "minCodexDesktopVersion",
-        "openai_account_affinity" => "openaiAccountAffinity",
+        "openai_websocket_pool.max_age_ms" => "openaiWebsocketPool.maxAgeMs",
+        "openai_websocket_pool.max_connecting" => "openaiWebsocketPool.maxConnecting",
+        "openai_websocket_pool.fast_path_budget_ms" => "openaiWebsocketPool.fastPathBudgetMs",
+        "openai_websocket_pool.idle_timeout_ms" => "openaiWebsocketPool.idleTimeoutMs",
+        "openai_request_settings.request_country" => "openaiRequestSettings.requestCountry",
+        "openai_request_settings.residency" => "openaiRequestSettings.residency",
+        "openai_request_settings.account_routing_override" => {
+            "openaiRequestSettings.accountRoutingOverride"
+        }
+        "account_affinity" => "accountAffinity",
         "openai_guardian_reserved_concurrency" => "openaiGuardianReservedConcurrency",
-        "openai_session_affinity_ttl_hours" => "openaiSessionAffinityTtlHours",
+        "session_affinity_ttl_hours" => "sessionAffinityTtlHours",
         "ops_event_retention_days" => "opsEventRetentionDays",
         "refresh_concurrency" => "refreshConcurrency",
         "refresh_margin_seconds" => "refreshMarginSeconds",

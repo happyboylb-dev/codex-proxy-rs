@@ -13,11 +13,11 @@ use gateway_admin::model::codex_diagnostic::{
 use serde::Deserialize;
 
 use crate::{
+    SessionState,
     admin::{
         AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminResponse,
         accounts::presenter::map_service_error,
     },
-    auth::SessionState,
 };
 
 /// 上报降智检测计划执行结果的请求载荷

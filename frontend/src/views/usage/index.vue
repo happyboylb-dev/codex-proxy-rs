@@ -7,8 +7,8 @@ import { useElementSize } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ProviderFilter from '@/components/ProviderFilter.vue'
-import UsageRecordsTable from '@/components/usage/UsageRecordsTable.vue'
-import UsageRecordStatusFilter from '@/components/usage/UsageRecordStatusFilter.vue'
+import UsageRecordsTable from '@/components/usage-records-table/index.vue'
+import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
 import UsageErrorDetailModal from './components/UsageErrorDetailModal.vue'
 import UsageFilters from './components/UsageFilters.vue'
 import UsageInsightsGrid from './components/UsageInsightsGrid.vue'
@@ -171,7 +171,6 @@ watch(timeRange, () => {
             <UsageRecordsTable
               class="min-h-0 flex-1"
               :columns="columns.visibleColumns.value"
-              request-details
               :rows="records"
               :loading="loading"
               :empty-text="t('usage.page.noRequestsMatchTheseFilters')"

@@ -22,8 +22,12 @@ fn reviewer_operation(model: &str, source: &str, subagent: &str, input: Value) -
 }
 
 fn settings(enabled: bool) -> SettingsValues {
-    SettingsValues::new(2, "smart", Default::default(), None, None)
-        .with_openai_oauth_guardian_review_model(enabled)
+    SettingsValues::new(2, "smart", Default::default(), None, None).with_openai_request_settings(
+        gateway_core::settings::OpenAiRequestSettings {
+            oauth_guardian_review_model: enabled,
+            ..Default::default()
+        },
+    )
 }
 
 fn selected_session(model: &str) -> ProviderSessionState {
@@ -144,6 +148,87 @@ async fn guardian_model_matches_structured_reviewer_and_any_original_model() {
 }
 
 #[tokio::test]
+async fn guardian_direct_model_respects_the_strict_parent_account() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity(&store, affinity.clone());
+    let kind = ProviderKind::new("openai").unwrap();
+    let key = ClientApiKeyId::new("key_openai_contract").unwrap();
+    let oauth = ProviderAccountId::new("acct_oauth").unwrap();
+    let api_key = ProviderAccountId::new("acct_api_key").unwrap();
+    let root = super::session_binding::turn_request("root", "root-turn");
+    let hash = provider
+        .request_observation(&root, &key)
+        .continuation
+        .affinity_hash
+        .unwrap();
+    let body = json!({
+        "model": FUTURE, "input": [],
+        "client_metadata": {
+            "x-openai-subagent": "guardian",
+            "x-codex-turn-metadata": json!({
+                "thread_source": "guardian_review", "session_id": "root", "thread_id": "child"
+            }).to_string()
+        }
+    });
+    let reviewer = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap(),
+    ));
+    let scope = FrozenAccountScope::new(
+        Arc::new(RuntimeAccountDirectory::new(
+            [(
+                oauth.clone(),
+                RuntimeAccount::new(kind.clone(), BTreeSet::new())
+                    .with_direct_authentication_kind(Some("oauth".into())),
+            )]
+            .into(),
+        )),
+        ClientRoutingScope::all_accounts(),
+    );
+    let strict = crate::support::account_policy();
+    assert!(
+        provider
+            .allows_direct_model_scope(&reviewer, &key, &scope, strict)
+            .await
+            .unwrap()
+    );
+    affinity.seed_binding(&kind, &hash, api_key);
+    assert!(
+        !provider
+            .allows_direct_model_scope(&reviewer, &key, &scope, strict)
+            .await
+            .unwrap()
+    );
+    assert!(
+        provider
+            .allows_direct_model_scope(&root, &key, &scope, strict)
+            .await
+            .unwrap()
+    );
+    let other_key = ClientApiKeyId::new("key_other").unwrap();
+    assert!(
+        provider
+            .allows_direct_model_scope(&reviewer, &other_key, &scope, strict)
+            .await
+            .unwrap()
+    );
+    let preferred = strict.with_account_affinity(gateway_core::account::AccountAffinity::Preferred);
+    assert!(
+        provider
+            .allows_direct_model_scope(&reviewer, &key, &scope, preferred)
+            .await
+            .unwrap()
+    );
+    affinity.seed_binding(&kind, &hash, oauth);
+    assert!(
+        provider
+            .allows_direct_model_scope(&reviewer, &key, &scope, strict)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn guardian_model_rejects_unknown_or_changed_continuations_before_account_selection() {
     let store = Arc::new(MemoryAccountStore::default());
     let provider = provider(&store);
@@ -242,6 +327,96 @@ async fn guardian_samplers_keep_the_http_transport_chosen_by_the_client() {
             .iter()
             .all(|r| !r.headers.contains_key("content-encoding"))
     );
+}
+
+#[tokio::test]
+async fn explicit_guardian_headers_only_select_a_unique_role() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let conflicting = ["reviewer", "classifier"];
+    let reversed = ["classifier", "reviewer"];
+    let cases: &[(&[&str], &[&str], bool)] = &[
+        (&conflicting, &[], true),
+        (&reversed, &[], true),
+        (&["classifier", "classifier"], &[], false),
+        (&conflicting, &["classifier"], false),
+        (&["classifier"], &reversed, true),
+    ];
+    for &(client, middleware, ambiguous) in cases {
+        let headers: Vec<_> = client
+            .iter()
+            .map(|v| json!(["x-codex-guardian", STANDARD.encode(v)]))
+            .collect();
+        let attempt = if middleware.is_empty() {
+            context("req_guardian_headers", CancellationToken::new())
+        } else {
+            context_with_middleware(
+                "req_guardian_headers",
+                Arc::new(RecordingMiddleware {
+                    observed: Default::default(),
+                    replacement: ("input".into(), json!([])),
+                    request_headers: middleware
+                        .iter()
+                        .map(|v| {
+                            MiddlewareHeader::new(
+                                "x-codex-guardian",
+                                Bytes::copy_from_slice(v.as_bytes()),
+                            )
+                        })
+                        .collect(),
+                }),
+                FastMode::Default,
+            )
+        };
+        let values = if middleware.is_empty() {
+            client
+        } else {
+            middleware
+        };
+        let body = json!({"model": LUNA, "input": [], "service_tier":"default"});
+        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("use_websocket".into(), json!(false)),
+                ("opaque_request_headers".into(), json!(headers)),
+            ]));
+        let op = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+        let mut stream = provider
+            .clone()
+            .execute(
+                planned_request_with_presentation("openai", op, LUNA, None),
+                attempt,
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let sent = server.received_requests().await.unwrap().pop().unwrap();
+        assert_eq!(
+            sent.headers
+                .get_all("x-codex-guardian")
+                .iter()
+                .map(|v| v.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            values
+        );
+        assert_eq!(sent.headers.contains_key("content-encoding"), ambiguous);
+        assert_eq!(sent.headers.contains_key("x-codex-routing-hint"), ambiguous);
+        assert_eq!(
+            captured_request_body(&sent).get("service_tier").is_some(),
+            ambiguous
+        );
+    }
 }
 
 #[tokio::test]

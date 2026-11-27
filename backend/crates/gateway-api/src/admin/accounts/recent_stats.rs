@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::{
+    SessionState,
     admin::{
         AdminAuth, AdminEnvelope, AdminError, AdminQuery, AdminResponse,
         accounts::presenter::map_service_error,
     },
-    auth::SessionState,
 };
 
 #[derive(Debug, Deserialize)]

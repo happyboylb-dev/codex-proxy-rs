@@ -735,9 +735,11 @@ impl RuntimeSnapshot {
         &self,
         provider: &ProviderKind,
         scope: &FrozenAccountScope,
+        protocol: Option<&str>,
     ) -> impl Iterator<Item = &super::ContributedModel> {
         self.contributed_models().iter().filter(move |model| {
             &model.provider == provider
+                && protocol.is_none_or(|protocol| model.protocol == protocol)
                 && model.accounts.iter().any(|account| {
                     scope.account_provider(account) == Some(provider)
                         && scope.allows_model(account, &self.mapped_model(model.id.as_str()))
@@ -958,32 +960,35 @@ impl RuntimeSnapshot {
         let mut profiles = BTreeMap::new();
         for (model, presentation) in presentations {
             if let Ok(public_model) = PublicModelId::new(model.as_str().to_owned()) {
-                profiles.insert(public_model, presentation.clone());
+                profiles.insert(public_model, presentation);
             }
         }
+        // 映射覆盖同名模型时，只展示目标画像，包括目标没有画像的情况
         for alias in self.settings.values.model_mappings.keys() {
-            let target = self.mapped_model(alias);
-            let Some(presentation) = presentations.iter().find_map(|(model, presentation)| {
-                (model.as_str() == target).then_some(presentation)
-            }) else {
+            let Ok(public_model) = PublicModelId::new(alias.clone()) else {
                 continue;
             };
-            if let Ok(public_model) = PublicModelId::new(alias.clone()) {
-                profiles.insert(public_model, presentation.clone());
+            let target = self.mapped_model(alias);
+            if let Some(presentation) = presentations.get(target.as_str()) {
+                profiles.insert(public_model, presentation);
+            } else {
+                profiles.remove(&public_model);
             }
         }
-        for alias in self
-            .model_aliases()
-            .iter()
-            .filter(|alias| &alias.provider == provider)
-        {
-            if let Some(presentation) = presentations.get(&alias.target) {
-                profiles.insert(alias.id.clone(), presentation.clone());
+        for alias in self.model_aliases() {
+            if &alias.provider == provider
+                && let Some(presentation) = presentations.get(&alias.target)
+            {
+                profiles.insert(alias.id.clone(), presentation);
+            } else {
+                profiles.remove(&alias.id);
             }
         }
         profiles
             .into_iter()
-            .map(|(model, presentation)| super::PublicModelProfile::new(model, presentation))
+            .map(|(model, presentation)| {
+                super::PublicModelProfile::new(model, presentation.clone())
+            })
             .collect()
     }
 
@@ -1061,6 +1066,108 @@ impl RuntimeSnapshot {
             .collect()
     }
 
+    /// 协议目录复用执行路由的能力与范围判断，不公布当前入口无法调用的模型
+    #[must_use]
+    pub fn public_models_for_operation(
+        &self,
+        scope: &Arc<FrozenAccountScope>,
+        operation: &Operation,
+    ) -> Vec<PublicModelId> {
+        self.public_models_for_scope(scope)
+            .into_iter()
+            .filter(|model| {
+                self.plan(
+                    model,
+                    operation,
+                    Arc::clone(scope),
+                    &RoutingContext::default(),
+                )
+                .is_ok()
+                    || scope.provider_kinds().iter().any(|provider| {
+                        self.contains_public_model_for_provider(model, provider)
+                            && self
+                                .model_group(provider, &self.mapped_model(model.as_str()))
+                                .is_some_and(|group| {
+                                    group
+                                        .match_operation(
+                                            operation,
+                                            &operation.capability_requirements(),
+                                        )
+                                        .is_some()
+                                        && group.reasoning_variants.values().any(|variant| {
+                                            self.variant_allowed(provider, variant, scope)
+                                                && self
+                                                    .provider_models
+                                                    .get(provider)
+                                                    .and_then(|models| models.get(&variant.model))
+                                                    .is_some_and(|target| {
+                                                        target
+                                                            .match_operation(
+                                                                operation,
+                                                                &operation
+                                                                    .capability_requirements(),
+                                                            )
+                                                            .is_some()
+                                                    })
+                                        })
+                                })
+                    })
+            })
+            .collect()
+    }
+
+    /// 复用执行计划筛选目录来源，保留元数据供客户端投影，不按展示状态裁剪模型
+    #[must_use]
+    pub fn model_metadata_for_operation(
+        &self,
+        scope: &Arc<FrozenAccountScope>,
+        operation: &Operation,
+    ) -> Vec<super::ExecutableModelMetadata<'_>> {
+        let mut entries = Vec::new();
+        for model in self.public_models_for_scope(scope) {
+            let Ok(plan) = self.plan(
+                &model,
+                operation,
+                Arc::clone(scope),
+                &RoutingContext::default(),
+            ) else {
+                continue;
+            };
+            let mut sources = Vec::new();
+            for candidate in plan.candidates() {
+                let Some((target, capabilities)) = candidate.upstream_model().and_then(|target| {
+                    self.provider_models
+                        .get(candidate.provider())?
+                        .get_key_value(target)
+                }) else {
+                    continue;
+                };
+                if capabilities.account_metadata.is_empty() {
+                    sources.push(super::ModelMetadataSource {
+                        target,
+                        metadata: None,
+                    });
+                } else {
+                    sources.extend(capabilities.account_metadata.iter().filter_map(
+                        |(account, metadata)| {
+                            candidate
+                                .account_scope()
+                                .allows_model(account, target.as_str())
+                                .then_some(super::ModelMetadataSource {
+                                    target,
+                                    metadata: Some(metadata),
+                                })
+                        },
+                    ));
+                }
+            }
+            if !sources.is_empty() {
+                entries.push(super::ExecutableModelMetadata { model, sources });
+            }
+        }
+        entries
+    }
+
     /// 合并冻结账号范围内实际存在 Provider 的公开模型画像
     #[must_use]
     pub fn public_model_profiles_for_scope(
@@ -1069,7 +1176,7 @@ impl RuntimeSnapshot {
     ) -> Vec<super::PublicModelProfile> {
         let mut profiles = BTreeMap::new();
         for provider in scope.provider_kinds() {
-            for profile in self.profiles_for_provider_scope(provider, scope) {
+            for profile in self.profiles_for_provider_scope(provider, scope, None) {
                 profiles
                     .entry(profile.model().clone())
                     .or_insert_with(|| profile.presentation().clone());
@@ -1085,14 +1192,23 @@ impl RuntimeSnapshot {
         &self,
         provider: &ProviderKind,
         scope: &FrozenAccountScope,
+        protocol: Option<&str>,
     ) -> Vec<super::PublicModelProfile> {
         let mut profiles = self.public_model_profiles_for_provider(provider);
         profiles.retain(|profile| {
             self.native_catalog_model_allowed_for_scope(provider, profile.model(), scope)
+                && protocol.is_none_or(|protocol| {
+                    self.provider_models
+                        .get(provider)
+                        .and_then(|models| {
+                            models.get(self.mapped_model(profile.model().as_str()).as_str())
+                        })
+                        .is_some_and(|model| model.supports_generation_protocol(protocol))
+                })
         });
         // Provider 画像按公开 ID 排序，追加的插件画像保留注册顺序，不参与二分查找
         let provider_count = profiles.len();
-        for model in self.contributed_models_for_scope(provider, scope) {
+        for model in self.contributed_models_for_scope(provider, scope, protocol) {
             match profiles[..provider_count]
                 .binary_search_by(|profile| profile.model().cmp(&model.id))
             {
@@ -1100,6 +1216,30 @@ impl RuntimeSnapshot {
                 Err(_) => profiles.push(model.public_profile()),
             }
         }
+        // 别名及适配器画像也按路由选中的分组成员裁剪，默认档位必须能在当前范围执行
+        profiles.retain_mut(|profile| {
+            let Some(group) =
+                self.model_group(provider, &self.mapped_model(profile.model.as_str()))
+            else {
+                return true;
+            };
+            let presentation = &mut profile.presentation;
+            presentation.supported_reasoning_efforts.retain(|effort| {
+                group
+                    .reasoning_variants
+                    .get(effort)
+                    .is_some_and(|variant| self.variant_allowed(provider, variant, scope))
+            });
+            let efforts = &presentation.supported_reasoning_efforts;
+            if !presentation
+                .default_reasoning_effort
+                .as_ref()
+                .is_some_and(|default| efforts.contains(default))
+            {
+                presentation.default_reasoning_effort = efforts.first().cloned();
+            }
+            !efforts.is_empty()
+        });
         profiles
     }
 
@@ -1151,6 +1291,13 @@ impl RuntimeSnapshot {
             return false;
         };
         let upstream = self.mapped_model(public_model.as_str());
+        if let Some(group) = self.model_group(provider, &upstream) {
+            return self.contains_public_model_for_provider(public_model, provider)
+                && group.reasoning_variants.values().any(|variant| {
+                    variant.accounts.contains(account)
+                        && scope.allows_model(account, variant.model.as_str())
+                });
+        }
         if !scope.allows_model(account, &upstream)
             || !self.contains_public_model_for_provider(public_model, provider)
         {
@@ -1216,6 +1363,35 @@ impl RuntimeSnapshot {
             })
     }
 
+    fn model_group(&self, provider: &ProviderKind, model: &str) -> Option<&ModelCapabilities> {
+        self.provider_models
+            .get(provider)?
+            .get(model)
+            .filter(|capabilities| !capabilities.reasoning_variants.is_empty())
+    }
+
+    fn variant_allowed(
+        &self,
+        provider: &ProviderKind,
+        variant: &super::ReasoningModelVariant,
+        scope: &FrozenAccountScope,
+    ) -> bool {
+        Self::variant_accounts(provider, variant, scope)
+            .next()
+            .is_some()
+    }
+
+    fn variant_accounts<'a>(
+        provider: &'a ProviderKind,
+        variant: &'a super::ReasoningModelVariant,
+        scope: &'a FrozenAccountScope,
+    ) -> impl Iterator<Item = &'a ProviderAccountId> {
+        variant.accounts.iter().filter(move |account| {
+            scope.account_provider(account) == Some(provider)
+                && scope.allows_model(account, variant.model.as_str())
+        })
+    }
+
     fn native_catalog_model_allowed_for_scope(
         &self,
         provider: &ProviderKind,
@@ -1223,6 +1399,12 @@ impl RuntimeSnapshot {
         scope: &FrozenAccountScope,
     ) -> bool {
         let upstream_model = self.mapped_model(public_model.as_str());
+        if let Some(group) = self.model_group(provider, &upstream_model) {
+            return group
+                .reasoning_variants
+                .values()
+                .any(|variant| self.variant_allowed(provider, variant, scope));
+        }
         match self
             .model_catalog_accounts
             .get(provider)
@@ -1412,7 +1594,7 @@ impl RuntimeSnapshot {
         operation: &Operation,
         account_scope: Arc<FrozenAccountScope>,
         context: &RoutingContext,
-        enforce_account_model_policy: bool,
+        enforce_routing_policy: bool,
         direct_model: Option<&UpstreamModelId>,
     ) -> Result<RoutingPlan, RoutingError> {
         let requirements = operation.capability_requirements();
@@ -1440,7 +1622,12 @@ impl RuntimeSnapshot {
             }
             .map_err(|_| RoutingError::InvalidIdentifier)?
         };
-        if enforce_account_model_policy
+        let grouped = self.providers.iter().any(|provider| {
+            self.model_group(provider, upstream_model.as_str())
+                .is_some()
+        });
+        if !grouped
+            && enforce_routing_policy
             && account_scope.groups_deny_model(Some(upstream_model.as_str()))
         {
             return Err(RoutingError::GroupModelDenied);
@@ -1456,6 +1643,10 @@ impl RuntimeSnapshot {
             || account_scope.provider_kinds().clone(),
             |provider| BTreeSet::from([provider.clone()]),
         );
+        let search = operation.requires_web_search();
+        let mut invalid_variant = false;
+        let mut group_model_denied = false;
+        let mut search_unavailable = false;
         for provider in &providers {
             if !self.providers.contains(provider) {
                 continue;
@@ -1475,90 +1666,243 @@ impl RuntimeSnapshot {
             {
                 continue;
             }
-            // 强制 Provider 路由也不能扩大 Key 授权；管理诊断的目标账号由探测入口固定
-            if enforce_account_model_policy
-                && !account_scope.allows_provider_model(provider, upstream_model.as_str())
-            {
-                continue;
-            }
-            let capabilities = self
-                .provider_models
-                .get(provider)
-                .and_then(|models| models.get(&upstream_model));
-            // 直连模型需要原生能力，不能借用插件为同名模型声明的账号与能力。
-            if direct_model.is_some() && capabilities.is_none() {
-                continue;
-            }
-            let contributions: Vec<_> = self
-                .contributed_models()
-                .iter()
-                .filter(|model| {
-                    direct_model.is_none()
-                        && &model.provider == provider
-                        && &model.id == public_model
-                })
-                .collect();
-            let mut candidate_scope = Arc::clone(&account_scope);
-            let emulated_features = if contributions.is_empty() {
-                match capabilities {
-                    Some(capabilities) => {
-                        let Some(emulated) = capabilities.match_requirements(&requirements) else {
-                            continue;
-                        };
-                        emulated
-                    }
-                    None if known_model || self.exhaustive_provider_catalogs.contains(provider) => {
-                        continue;
-                    }
-                    None => BTreeSet::new(),
-                }
-            } else {
-                let native = capabilities.and_then(|value| value.match_requirements(&requirements));
-                let capable_accounts: BTreeSet<_> = contributions
-                    .iter()
-                    .filter(|model| {
-                        model
-                            .capabilities
-                            .match_requirements(&requirements)
-                            .is_some()
-                    })
-                    .flat_map(|model| model.accounts.iter())
-                    .filter(|account| {
-                        account_scope.account_provider(account) == Some(provider)
-                            && account_scope.allows_model(account, upstream_model.as_str())
-                    })
-                    .cloned()
-                    .collect();
-                if native.is_some() {
-                    // 这些账号实际由适配器执行，不能借用同名原生模型的能力
-                    let mut restricted = account_scope.as_ref().clone();
-                    for account in contributions.iter().flat_map(|model| &model.accounts) {
-                        if !capable_accounts.contains(account) {
-                            restricted = restricted.excluding_account(account.clone());
-                        }
-                    }
-                    candidate_scope = Arc::new(restricted);
-                } else {
-                    // restricted_to 的空集合表示不收窄，因此必须先拒绝空候选
-                    if capable_accounts.is_empty() {
-                        continue;
-                    }
-                    candidate_scope = Arc::new(
-                        account_scope.restricted_to(&Default::default(), &capable_accounts),
-                    );
-                }
-                if !candidate_scope.allows_provider_model(provider, upstream_model.as_str()) {
+            let group = self.model_group(provider, upstream_model.as_str());
+            let group_search_targets = group
+                .and_then(|group| group.dedicated_web_search.as_deref())
+                .filter(|_| operation.is_native_web_search());
+            let mut search_variants = None;
+            let source = if let Some(group) = group {
+                if group.match_operation(operation, &requirements).is_none() {
                     continue;
                 }
-                native.unwrap_or_default()
+                if group_search_targets.is_some() {
+                    // 独立搜索只执行搜索型号，任一获准的具体成员都能证明同账号的分组资格
+                    search_variants = Some(group.reasoning_variants.values());
+                    None
+                } else {
+                    let effort = operation.requested_reasoning_effort();
+                    let Some(variant) = effort
+                        .as_ref()
+                        .and_then(|level| group.reasoning_variants.get(level))
+                    else {
+                        invalid_variant = true;
+                        continue;
+                    };
+                    Some((&variant.model, Some(&variant.accounts)))
+                }
+            } else {
+                Some((&upstream_model, None))
             };
-            candidates.push(ProviderCandidate {
-                requires_direct_authentication: direct_model.is_some(),
-                provider: provider.clone(),
-                upstream_model: Some(upstream_model.clone()),
-                emulated_features,
-                account_scope: candidate_scope,
-            });
+            let sources = source.into_iter().chain(
+                search_variants
+                    .into_iter()
+                    .flatten()
+                    .map(|variant| (&variant.model, Some(&variant.accounts))),
+            );
+            let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
+            for (upstream_model, accounts) in sources {
+                if accounts.is_some_and(BTreeSet::is_empty) {
+                    continue;
+                }
+                let mut candidate_scope = accounts.map_or_else(
+                    || Arc::clone(&account_scope),
+                    |accounts| {
+                        Arc::new(
+                            account_scope
+                                .restricted_to(&BTreeSet::from([provider.clone()]), accounts),
+                        )
+                    },
+                );
+                if enforce_routing_policy
+                    && candidate_scope.groups_deny_model(Some(upstream_model.as_str()))
+                {
+                    group_model_denied = true;
+                    continue;
+                }
+                // 强制 Provider 路由也不能扩大 Key 授权；管理诊断的目标账号由探测入口固定
+                if enforce_routing_policy
+                    && !candidate_scope.allows_provider_model(provider, upstream_model.as_str())
+                {
+                    continue;
+                }
+                let capabilities = self
+                    .provider_models
+                    .get(provider)
+                    .and_then(|models| models.get(upstream_model));
+                // 原生入口不能借同名模型、发现型目录的匿名透传或插件声明跨协议分派
+                if operation.requires_native_protocol()
+                    && !capabilities.is_some_and(|model| {
+                        model
+                            .native_generation_protocols
+                            .contains(operation.protocol())
+                    })
+                {
+                    continue;
+                }
+                // 直连模型需要原生能力，不能借用插件为同名模型声明的账号与能力。
+                if direct_model.is_some() && capabilities.is_none() {
+                    continue;
+                }
+                let contributions: Vec<_> = self
+                    .contributed_models()
+                    .iter()
+                    .filter(|model| {
+                        direct_model.is_none()
+                            && &model.provider == provider
+                            && &model.id == public_model
+                    })
+                    .collect();
+                let emulated_features = if contributions.is_empty() {
+                    match capabilities {
+                        Some(capabilities) => {
+                            let Some(emulated) =
+                                capabilities.match_operation(operation, &requirements)
+                            else {
+                                continue;
+                            };
+                            emulated
+                        }
+                        // 固定账号诊断由指定 Provider 向上游核实，停用账号可能从未出现在公开目录
+                        None if enforce_routing_policy
+                            && (known_model
+                                || self.exhaustive_provider_catalogs.contains(provider)) =>
+                        {
+                            continue;
+                        }
+                        None => BTreeSet::new(),
+                    }
+                } else {
+                    let native = capabilities
+                        .and_then(|value| value.match_operation(operation, &requirements));
+                    let capable_accounts: BTreeSet<_> = contributions
+                        .iter()
+                        .filter(|model| {
+                            model.protocol == operation.protocol()
+                                && model
+                                    .capabilities
+                                    .match_operation(operation, &requirements)
+                                    .is_some()
+                        })
+                        .flat_map(|model| model.accounts.iter())
+                        .filter(|account| {
+                            candidate_scope.account_provider(account) == Some(provider)
+                                && candidate_scope.allows_model(account, upstream_model.as_str())
+                        })
+                        .cloned()
+                        .collect();
+                    if native.is_some() {
+                        // 这些账号实际由适配器执行，不能借用同名原生模型的能力
+                        let mut restricted = candidate_scope.as_ref().clone();
+                        for account in contributions.iter().flat_map(|model| &model.accounts) {
+                            if !capable_accounts.contains(account) {
+                                restricted = restricted.excluding_account(account.clone());
+                            }
+                        }
+                        candidate_scope = Arc::new(restricted);
+                    } else {
+                        // restricted_to 的空集合表示不收窄，因此必须先拒绝空候选
+                        if capable_accounts.is_empty() {
+                            continue;
+                        }
+                        candidate_scope = Arc::new(
+                            candidate_scope.restricted_to(&Default::default(), &capable_accounts),
+                        );
+                    }
+                    if !candidate_scope.allows_provider_model(provider, upstream_model.as_str()) {
+                        continue;
+                    }
+                    native.unwrap_or_default()
+                };
+                // 原生输出上限属于具体型号与账号，适配器账号沿用自己的能力合同
+                if let (Some(requested), Some(model)) =
+                    (requirements.requested_output_tokens(), capabilities)
+                {
+                    let mut excluded = model
+                        .account_metadata
+                        .iter()
+                        .filter_map(|(id, metadata)| {
+                            (metadata
+                                .max_output_tokens
+                                .is_some_and(|limit| requested > limit)
+                                && !contributions
+                                    .iter()
+                                    .any(|adapter| adapter.accounts.contains(id))
+                                && candidate_scope.allows(id))
+                            .then_some(id)
+                        })
+                        .peekable();
+                    if excluded.peek().is_some() {
+                        let mut narrowed = candidate_scope.as_ref().clone();
+                        narrowed.exclude_accounts(excluded.cloned());
+                        if !narrowed.allows_provider_model(provider, upstream_model.as_str()) {
+                            continue;
+                        }
+                        candidate_scope = Arc::new(narrowed);
+                    }
+                }
+                if let Some(model) = capabilities
+                    && let Some(search_models) = group_search_targets
+                        .or(model.dedicated_web_search.as_deref().filter(|_| search))
+                {
+                    // 仅目录中同时拥有请求型号和搜索目标的账号可执行本次搜索
+                    for account in model.account_metadata.keys() {
+                        if !candidate_scope.allows_model(account, upstream_model.as_str()) {
+                            continue;
+                        }
+                        let Some(target) = search_models.get(account) else {
+                            search_unavailable = true;
+                            continue;
+                        };
+                        if !candidate_scope.allows_model_pair(
+                            account,
+                            upstream_model.as_str(),
+                            target.as_str(),
+                        ) {
+                            group_model_denied |=
+                                candidate_scope.groups_deny_model(Some(target.as_str()));
+                            continue;
+                        }
+                        let limit = self
+                            .provider_models
+                            .get(provider)
+                            .and_then(|models| models.get(target))
+                            .and_then(|model| model.account_metadata.get(account))
+                            .and_then(|meta| meta.max_output_tokens);
+                        if requirements
+                            .requested_output_tokens()
+                            .zip(limit)
+                            .is_some_and(|(requested, limit)| requested > limit)
+                        {
+                            continue;
+                        }
+                        targets
+                            .entry((target, emulated_features.clone()))
+                            .or_default()
+                            .insert(account.clone());
+                    }
+                    continue;
+                }
+                candidates.push(ProviderCandidate {
+                    dedicated_web_search: false,
+                    requires_direct_authentication: direct_model.is_some(),
+                    provider: provider.clone(),
+                    upstream_model: Some(upstream_model.clone()),
+                    emulated_features,
+                    account_scope: candidate_scope,
+                });
+            }
+            for ((target, emulated_features), accounts) in targets {
+                candidates.push(ProviderCandidate {
+                    dedicated_web_search: true,
+                    requires_direct_authentication: direct_model.is_some(),
+                    provider: provider.clone(),
+                    upstream_model: Some(target.clone()),
+                    emulated_features,
+                    account_scope: Arc::new(
+                        account_scope.restricted_to(&Default::default(), &accounts),
+                    ),
+                });
+            }
         }
 
         // 冷启动或目录不可读时不能按 Provider 名称猜测模型归属
@@ -1569,6 +1913,15 @@ impl RuntimeSnapshot {
         }
 
         if candidates.is_empty() {
+            if group_model_denied {
+                return Err(RoutingError::GroupModelDenied);
+            }
+            if search_unavailable {
+                return Err(RoutingError::WebSearchUnavailable);
+            }
+            if invalid_variant {
+                return Err(RoutingError::InvalidReasoningVariant);
+            }
             // 模型存在性必须包含被请求路由限制排除的 Provider；目录未知时不能断言模型不存在
             let mut scoped_providers = providers.intersection(&self.providers).peekable();
             if scoped_providers.peek().is_some()
@@ -1594,7 +1947,8 @@ impl RuntimeSnapshot {
             )),
             config_revision: self.revision,
             pricing: Arc::clone(&self.settings.values.pricing),
-            openai_request_country: self.settings.values.openai_request_country().clone(),
+            openai_websocket_pool: *self.settings.values.openai_websocket_pool(),
+            openai_request_settings: self.settings.values.openai_request_settings().clone(),
             request_location: self.settings.request_location.clone(),
             privacy: self.settings.privacy.clone(),
             account_error_protection: Arc::clone(&self.settings.account_error_protection),
@@ -1660,7 +2014,7 @@ impl RuntimeSnapshot {
                 .and_then(|models| models.get(model))
             {
                 Some(capabilities) => capabilities
-                    .match_requirements(&operation.capability_requirements())
+                    .match_operation(operation, &operation.capability_requirements())
                     .is_some(),
                 None => !self.exhaustive_provider_catalogs.contains(provider),
             }
@@ -1672,6 +2026,7 @@ impl RuntimeSnapshot {
             });
         }
         let candidate = ProviderCandidate {
+            dedicated_web_search: false,
             requires_direct_authentication: false,
             provider: provider.clone(),
             upstream_model: upstream_model.cloned(),
@@ -1685,7 +2040,8 @@ impl RuntimeSnapshot {
             )),
             config_revision: self.revision,
             pricing: Arc::clone(&self.settings.values.pricing),
-            openai_request_country: self.settings.values.openai_request_country().clone(),
+            openai_websocket_pool: *self.settings.values.openai_websocket_pool(),
+            openai_request_settings: self.settings.values.openai_request_settings().clone(),
             request_location: self.settings.request_location.clone(),
             privacy: self.settings.privacy.clone(),
             account_error_protection: Arc::clone(&self.settings.account_error_protection),

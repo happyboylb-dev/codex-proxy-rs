@@ -19,8 +19,8 @@ import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getAccountModels, refreshAccountModels, runCodexDiagnostic } from '@/api'
 import { useCodexDiagnosticStore } from '@/composables/useCodexDiagnosticStore'
+import { notification as ZNotification } from '@/plugins/notification'
 import { formatCronNextRun, isValidCron } from '@/utils/cron'
-import { notification as ZNotification } from '@/utils/notification'
 import CodexDiagnosticModelPicker from './CodexDiagnosticModelPicker.vue'
 
 const props = defineProps<{

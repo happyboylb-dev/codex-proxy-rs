@@ -3,10 +3,10 @@
 use std::io;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gateway_core::{account::OpenAiRequestCountry, operation::GenerateRequest};
+use gateway_core::{operation::GenerateRequest, settings::OpenAiRequestCountry};
+use gateway_protocol::http::is_transport_managed_request_header;
 use gateway_protocol::openai::{
     OPENAI_PROTOCOL, WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
-    is_transport_managed_request_header,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use roxmltree::Document;
@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::compat::{is_non_codex_request_header, normalize_codex_request_body};
+use crate::profile::CodexRequestLocation;
 use crate::transport::headers::is_managed_identity_header;
-use crate::transport::profile::CodexRequestLocation;
 use crate::transport::protocol::responses::{
     CodexResponsesRequest, X_CODEX_TURN_STATE_CLIENT_METADATA_KEY,
 };
@@ -108,11 +108,12 @@ pub fn encode_generate_request(
     location: Option<&CodexRequestLocation>,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
     let mut encoded = encode_generate_payload(request, upstream_model)?;
-    align_structured_location_fields(
+    apply_codex_request_country(
         encoded.body_mut(),
         location,
         &OpenAiRequestCountry::default(),
     );
+    align_structured_location_fields(encoded.body_mut(), location);
     Ok(encoded)
 }
 
@@ -135,7 +136,7 @@ pub(crate) fn encode_generate_payload(
     Ok(encoded)
 }
 
-pub(crate) fn align_structured_location_fields(
+pub(crate) fn apply_codex_request_country(
     body: &mut Map<String, Value>,
     location: Option<&CodexRequestLocation>,
     country: &OpenAiRequestCountry,
@@ -155,6 +156,12 @@ pub(crate) fn align_structured_location_fields(
             body.insert("request_country".into(), Value::from(country.as_str()));
         }
     }
+}
+
+pub(crate) fn align_structured_location_fields(
+    body: &mut Map<String, Value>,
+    location: Option<&CodexRequestLocation>,
+) {
     let Some(location) = location else { return };
     if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
         for item in input {

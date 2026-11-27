@@ -358,7 +358,11 @@ pub(super) async fn apply_failure(
     }
     let needs_authoritative_quota_refresh = matches!(
         failure.account_failure,
-        Some(CodexAccountFailure::QuotaExhausted | CodexAccountFailure::UsageLimitExhausted { .. })
+        Some(
+            CodexAccountFailure::QuotaExhausted
+                | CodexAccountFailure::SpendLimitExceeded
+                | CodexAccountFailure::UsageLimitExhausted { .. }
+        )
     );
     if failure.cyber_policy_failure {
         context
@@ -684,19 +688,14 @@ pub(super) fn websocket_retry_backoff(retry_index: NonZeroU32) -> Duration {
 }
 
 pub(super) fn continuation_replay_required_error(reason: &'static str) -> ProviderError {
-    ProviderError::new(
-        ProviderErrorKind::ContinuationRecoveryRequired,
-        UpstreamSendState::NotSent,
-    )
-    .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
-    .with_continuation_recovery_disposition(
-        ContinuationRecoveryDisposition::ClientReplayRequired,
-    )
-    .with_continuation_unavailable_reason(reason)
+    continuation_replay_error(reason, UpstreamSendState::NotSent)
+}
+
+fn continuation_replay_error(reason: &'static str, send_state: UpstreamSendState) -> ProviderError {
+    ProviderError::responses_replay_required(reason, send_state)
     .with_diagnostic(ProviderDiagnostic::new(
         "previous response is unavailable in the selected upstream scope; client replay is required",
     ))
-    .with_client_visible_upstream_error(continuation_replay_error_detail())
     .with_client_visible_upstream_response(continuation_replay_response(Vec::new()))
 }
 
@@ -759,14 +758,16 @@ pub(super) fn continuation_recovery_error(
             ContinuationRecoveryDisposition::ClientReplayRequired,
         )
         .with_continuation_unavailable_reason("quota_exhausted")
-        .with_client_visible_upstream_error(continuation_replay_error_detail())
+        .with_client_visible_upstream_error(
+            ClientVisibleUpstreamError::previous_response_not_found(),
+        )
         .with_client_visible_upstream_response(continuation_replay_response(headers))
 }
 
 fn continuation_replay_response(
     headers: Vec<ProviderResponseHeader>,
 ) -> ClientVisibleUpstreamResponse {
-    let detail = continuation_replay_error_detail();
+    let detail = ClientVisibleUpstreamError::previous_response_not_found();
     let body = json!({"error": {
         "message": detail.message(),
         "code": detail.code(),
@@ -778,14 +779,6 @@ fn continuation_replay_response(
         Bytes::from(body.to_string()),
     )
     .with_headers(headers)
-}
-
-fn continuation_replay_error_detail() -> ClientVisibleUpstreamError {
-    ClientVisibleUpstreamError::new(
-        PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE,
-        Some(PREVIOUS_RESPONSE_NOT_FOUND_CODE.to_owned()),
-        Some("invalid_request_error".to_owned()),
-    )
 }
 
 pub(super) fn map_stream_error(error: CodexClientError) -> MappedProviderFailure {
@@ -978,10 +971,13 @@ pub(super) fn map_client_error(
             ))
         }
         CodexClientError::WebSocket(error) if error.continuation_unavailable_reason().is_some() => {
-            let mut failure = MappedProviderFailure::plain(continuation_replay_required_error(
+            let mut failure = MappedProviderFailure::plain(continuation_replay_error(
                 continuation_unavailable_reason.unwrap_or("scope_unavailable"),
+                websocket_send_state(error),
             ));
-            if let Some(client_visible_error) = websocket_client_visible_error(error) {
+            if !error.message_too_big_close()
+                && let Some(client_visible_error) = websocket_client_visible_error(error)
+            {
                 failure.error = failure
                     .error
                     .with_client_visible_upstream_error(client_visible_error);
@@ -997,8 +993,9 @@ pub(super) fn map_client_error(
             if matches!(
                 error.classified(),
                 CodexWebSocketExchangeError::MessageTooLarge
-            ) {
-                // 可回退请求已在 transport 内转为 HTTP，剩余预热请求不能重复发送
+            ) || error.message_too_big_close()
+            {
+                // 首条文本前可回退的 1009 已在 transport 处理；预热或已收到回复时禁止重放
                 failure.error = failure.error.with_retry_prohibited();
             }
             if let CodexWebSocketExchangeError::ConnectionLimitReached(upstream) =
@@ -1199,9 +1196,9 @@ pub(super) fn client_diagnostic(
 }
 
 pub(super) fn profile_diagnostic(
-    error: &crate::transport::profile::selection::ClientProfileError,
+    error: &crate::profile::selection::ClientProfileError,
 ) -> ProviderDiagnostic {
-    use crate::transport::profile::selection::ClientProfileError;
+    use crate::profile::selection::ClientProfileError;
     let code = match error {
         ClientProfileError::Invalid => "request_profile_invalid",
         ClientProfileError::InvalidInstallationSeed => "request_profile_installation_seed_invalid",
@@ -1386,7 +1383,7 @@ fn websocket_diagnostic_message(error: &CodexWebSocketExchangeError) -> Provider
         CodexWebSocketExchangeError::ConnectionLimitReached(_) => {
             "OpenAI requested a new WebSocket connection".to_owned()
         }
-        CodexWebSocketExchangeError::ContinuationUnavailable { reason } => {
+        CodexWebSocketExchangeError::ContinuationUnavailable { reason, .. } => {
             format!("OpenAI connection-local previous response is unavailable: {reason}")
         }
         CodexWebSocketExchangeError::ReceiveIdleTimeout { timeout } => {
@@ -1629,11 +1626,7 @@ pub(super) fn map_upstream_failure(
     MappedProviderFailure {
         error,
         websocket_transport_retryable: false,
-        account_failure: account_failure(
-            category,
-            failure.retry_after_seconds,
-            failure.usage_limit_resets_at,
-        ),
+        account_failure: account_failure(&failure),
         error_message: failure.client_message,
         cyber_policy_failure,
         model_unsupported: category == CodexFailureCategory::ModelUnsupported,
@@ -1690,6 +1683,9 @@ fn upstream_failure_summary(
         CodexFailureCategory::QuotaExhausted => {
             (ProviderErrorKind::QuotaExhausted, "上游账号额度已用完")
         }
+        CodexFailureCategory::SpendLimitExceeded => {
+            (ProviderErrorKind::QuotaExhausted, "已达到上游 API 支出上限")
+        }
         CodexFailureCategory::RateLimited => (ProviderErrorKind::RateLimited, "上游请求频率受限"),
         CodexFailureCategory::TurnRateLimited => {
             (ProviderErrorKind::RateLimited, "当前对话轮次受到限流")
@@ -1738,30 +1734,26 @@ pub(super) const fn upstream_send_state(phase: CodexUpstreamSendPhase) -> Upstre
     }
 }
 
-pub(super) fn account_failure(
-    category: CodexFailureCategory,
-    retry_after_seconds: Option<u64>,
-    usage_limit_resets_at: Option<i64>,
-) -> Option<CodexAccountFailure> {
-    match category {
+fn account_failure(failure: &CodexUpstreamFailure) -> Option<CodexAccountFailure> {
+    let retry_after_seconds = failure.retry_after_seconds;
+    match failure.category() {
         CodexFailureCategory::CredentialExpired => Some(CodexAccountFailure::CredentialExpired),
         CodexFailureCategory::IdentityVerificationRequired => {
             Some(CodexAccountFailure::IdentityVerificationRequired)
         }
         CodexFailureCategory::Banned => Some(CodexAccountFailure::Banned),
         CodexFailureCategory::UsageLimitExhausted => {
+            let window = failure.account_usage_limit();
             Some(CodexAccountFailure::UsageLimitExhausted {
-                reset_at: usage_limit_resets_at
-                    .and_then(|seconds| u64::try_from(seconds).ok())
-                    .and_then(|seconds| {
-                        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
-                    }),
+                reset_at: window.reset_at,
+                window_minutes: window.minutes,
             })
         }
         CodexFailureCategory::RateLimited => Some(CodexAccountFailure::RateLimited {
             retry_after: retry_after_seconds.map(Duration::from_secs),
         }),
         CodexFailureCategory::QuotaExhausted => Some(CodexAccountFailure::QuotaExhausted),
+        CodexFailureCategory::SpendLimitExceeded => Some(CodexAccountFailure::SpendLimitExceeded),
         CodexFailureCategory::CloudflareChallenge => {
             Some(CodexAccountFailure::CloudflareChallenge {
                 retry_after: retry_after_seconds.map(Duration::from_secs),
@@ -1784,6 +1776,10 @@ pub(super) fn account_failure(
 
 pub(super) fn websocket_send_state(error: &CodexWebSocketExchangeError) -> UpstreamSendState {
     match error.classified() {
+        CodexWebSocketExchangeError::ContinuationUnavailable {
+            source: Some(source),
+            ..
+        } => websocket_send_state(source),
         CodexWebSocketExchangeError::InvalidRequest(_)
         | CodexWebSocketExchangeError::Connect { .. }
         | CodexWebSocketExchangeError::ConnectTimeout { .. }
@@ -1839,10 +1835,7 @@ pub(super) fn websocket_error_kind(error: &CodexWebSocketExchangeError) -> Provi
         // live 流可能包在 PostSendAmbiguous 中；RFC 6455 close 1009 是请求过大
         CodexWebSocketExchangeError::ClosedBeforeTerminal(_)
         | CodexWebSocketExchangeError::PostSendAmbiguous { .. } => {
-            if error
-                .close_before_terminal()
-                .is_some_and(|close| close.code() == Some(WEBSOCKET_CLOSE_MESSAGE_TOO_BIG))
-            {
+            if error.message_too_big_close() {
                 ProviderErrorKind::MessageTooBig
             } else {
                 ProviderErrorKind::Transport

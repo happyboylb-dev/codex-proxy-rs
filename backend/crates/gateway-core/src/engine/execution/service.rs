@@ -503,7 +503,7 @@ impl DefaultExecutionService {
                 if !authorization.account_scope.provider_kinds().contains(&provider) {
                     return Err(GatewayError::new(
                         GatewayErrorKind::PolicyDenied,
-                        "Nested provider is outside the frozen account scope.",
+                        "Model provider is outside the frozen account scope.",
                     ));
                 }
                 routing_context.required_provider = Some(provider);
@@ -637,17 +637,17 @@ impl DefaultExecutionService {
                             )?;
                             middleware.as_ref()
                                 .is_none_or(|plan| plan.preserves_model_bindings(extension_route, kind, &model))
-                                .then(|| (kind.clone(), model))
+                                .then(|| (kind.clone(), provider, model))
                         });
-                    if let Some((kind, model)) = direct {
+                    if let Some((kind, provider, model)) = direct {
                         let account_scope = match authorization.required_account.as_ref() {
                             Some(id) => Arc::new(account_scope.restricted_to(&Default::default(), &[id.clone()].into())),
                             None => account_scope,
                         };
-                        request.client.snapshot.plan_with_direct_account_model(
+                        let plan = request.client.snapshot.plan_with_direct_account_model(
                             &target_model,
                             &request.operation,
-                            account_scope,
+                            Arc::clone(&account_scope),
                             &target_context,
                             DirectAccountModel {
                                 provider: &kind,
@@ -658,6 +658,30 @@ impl DefaultExecutionService {
                                 plan.uses_native_upstream(extension_route, &kind, account)
                             }),
                         )
+                        .map_err(map_routing_error)?;
+                        // 原生续接已校验固定账号，新请求只在实际选择专用模型时复核父会话
+                        if pin.is_none()
+                            && let Some(candidate) = plan.candidates().first()
+                            && candidate.requires_direct_authentication()
+                            && !provider
+                                .allows_direct_model_scope(
+                                    &request.operation,
+                                    request.client.policy.key_id(),
+                                    candidate.account_scope(),
+                                    plan.account_selection_policy(),
+                                )
+                                .await
+                                .map_err(|error| GatewayError::from_provider(&error))?
+                        {
+                            request.client.snapshot.plan(
+                                &target_model,
+                                &request.operation,
+                                account_scope,
+                                &target_context,
+                            )
+                        } else {
+                            Ok(plan)
+                        }
                     } else {
                         request.client.snapshot.plan(
                             &target_model,
@@ -1646,7 +1670,11 @@ impl ExecutionService for DefaultExecutionService {
                     )
                     .await?
                 else {
-                    for profile in client.snapshot.profiles_for_provider_scope(kind, scope) {
+                    for profile in
+                        client
+                            .snapshot
+                            .profiles_for_provider_scope(kind, scope, Some(protocol))
+                    {
                         if seen.insert(profile.model().clone()) {
                             result.push(PublicModelDescriptor::Adapted(profile));
                         }
@@ -1655,7 +1683,7 @@ impl ExecutionService for DefaultExecutionService {
                 };
                 let contributions: Vec<_> = client
                     .snapshot
-                    .contributed_models_for_scope(kind, scope)
+                    .contributed_models_for_scope(kind, scope, Some(protocol))
                     .collect();
                 let mut contributed_by_model = BTreeMap::new();
                 if !contributions.is_empty()
@@ -1879,10 +1907,7 @@ impl NestedModelExecutionPort for DefaultExecutionService {
             };
             Ok(models
                 .into_iter()
-                .map(|model| match model {
-                    PublicModelDescriptor::Native { model, .. } => model,
-                    PublicModelDescriptor::Adapted(profile) => profile.model().clone(),
-                })
+                .map(PublicModelDescriptor::into_model)
                 .collect())
         })
     }

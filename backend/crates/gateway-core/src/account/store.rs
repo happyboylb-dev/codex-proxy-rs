@@ -88,9 +88,11 @@ pub trait ProviderAccountStore: Send + Sync {
 
     async fn list_accounts(&self) -> Result<Vec<ProviderAccount>, StoreError>;
 
+    /// 额度维护可包含停用账号，请求调度只读取已启用账号
     async fn list_for_provider(
         &self,
         provider: &ProviderKind,
+        include_disabled: bool,
     ) -> Result<Vec<ProviderAccount>, StoreError>;
 
     /// 只读取指定 Provider 冻结范围内的已启用账号，空范围直接返回空池
@@ -156,6 +158,14 @@ pub trait ProviderAccountStore: Send + Sync {
                 observed_at: quota.observed_at,
             })
             .collect())
+    }
+
+    /// 批量返回在各自额度快照之后有成功生成请求完成的账号
+    async fn accounts_used_since_quota(
+        &self,
+        _snapshots: &[QuotaObservationVersion],
+    ) -> Result<Vec<ProviderAccountId>, StoreError> {
+        Err(StoreError::new(crate::error::StoreErrorKind::InvalidData))
     }
 
     async fn compare_and_swap_quota(

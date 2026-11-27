@@ -25,13 +25,11 @@ pub struct SettingsValues {
     pub(crate) switch_account_on_queue_failure: bool,
     pub(crate) max_retry_after_seconds: u32,
     pub(crate) openai_guardian_reserved_concurrency: u32,
-    #[serde(default = "default_oauth_guardian_review_model")]
-    pub(crate) openai_oauth_guardian_review_model: bool,
-    #[serde(default)]
-    pub(crate) openai_request_country: crate::account::OpenAiRequestCountry,
-    pub(crate) openai_account_affinity: crate::account::AccountAffinity,
+    pub(crate) openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
+    pub(crate) openai_request_settings: crate::settings::OpenAiRequestSettings,
+    pub(crate) account_affinity: crate::account::AccountAffinity,
     pub(crate) max_account_rotations: u32,
-    pub(crate) openai_session_affinity_ttl_hours: u32,
+    pub(crate) session_affinity_ttl_hours: u32,
     pub(crate) responses_max_decompressed_body_bytes: u64,
     pub(crate) smart_scheduling: crate::account::SmartSchedulingConfig,
     #[serde(default)]
@@ -44,10 +42,6 @@ pub struct SettingsValues {
 
 fn initial_protection_revision() -> u64 {
     1
-}
-
-pub const fn default_oauth_guardian_review_model() -> bool {
-    true
 }
 
 impl SettingsValues {
@@ -83,17 +77,17 @@ impl SettingsValues {
     }
 
     #[must_use]
-    pub const fn with_openai_session_affinity_ttl_hours(mut self, hours: u32) -> Self {
-        self.openai_session_affinity_ttl_hours = hours;
+    pub const fn with_session_affinity_ttl_hours(mut self, hours: u32) -> Self {
+        self.session_affinity_ttl_hours = hours;
         self
     }
 
     #[must_use]
-    pub const fn with_openai_account_affinity(
+    pub const fn with_account_affinity(
         mut self,
         affinity: crate::account::AccountAffinity,
     ) -> Self {
-        self.openai_account_affinity = affinity;
+        self.account_affinity = affinity;
         self
     }
 
@@ -117,28 +111,31 @@ impl SettingsValues {
     }
 
     #[must_use]
-    pub const fn with_openai_oauth_guardian_review_model(mut self, enabled: bool) -> Self {
-        self.openai_oauth_guardian_review_model = enabled;
-        self
-    }
-
-    #[must_use]
-    pub const fn openai_oauth_guardian_review_model(&self) -> bool {
-        self.openai_oauth_guardian_review_model
-    }
-
-    #[must_use]
-    pub fn with_openai_request_country(
+    pub fn with_openai_websocket_pool(
         mut self,
-        policy: crate::account::OpenAiRequestCountry,
+        settings: crate::settings::OpenAiWebSocketPoolSettings,
     ) -> Self {
-        self.openai_request_country = policy;
+        self.openai_websocket_pool = settings;
         self
     }
 
     #[must_use]
-    pub fn openai_request_country(&self) -> &crate::account::OpenAiRequestCountry {
-        &self.openai_request_country
+    pub fn with_openai_request_settings(
+        mut self,
+        settings: crate::settings::OpenAiRequestSettings,
+    ) -> Self {
+        self.openai_request_settings = settings;
+        self
+    }
+
+    #[must_use]
+    pub const fn openai_websocket_pool(&self) -> &crate::settings::OpenAiWebSocketPoolSettings {
+        &self.openai_websocket_pool
+    }
+
+    #[must_use]
+    pub const fn openai_request_settings(&self) -> &crate::settings::OpenAiRequestSettings {
+        &self.openai_request_settings
     }
 
     #[must_use]
@@ -240,11 +237,11 @@ impl SettingsValues {
             switch_account_on_queue_failure: false,
             max_retry_after_seconds: 240,
             openai_guardian_reserved_concurrency: 0,
-            openai_oauth_guardian_review_model: default_oauth_guardian_review_model(),
-            openai_request_country: Default::default(),
-            openai_account_affinity: crate::account::AccountAffinity::default(),
+            openai_websocket_pool: Default::default(),
+            openai_request_settings: Default::default(),
+            account_affinity: crate::account::AccountAffinity::default(),
             max_account_rotations: 3,
-            openai_session_affinity_ttl_hours: 24,
+            session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: crate::account::SmartSchedulingConfig::default(),
             quota_reset_window_weights: crate::account::ResetWindowWeights::default(),
@@ -298,7 +295,7 @@ pub fn validate_request_limits(
         ),
         (
             (1..=crate::account::MAX_SESSION_AFFINITY_TTL_HOURS).contains(&affinity_ttl_hours),
-            "openai_session_affinity_ttl_hours",
+            "session_affinity_ttl_hours",
         ),
     ] {
         if !valid {
